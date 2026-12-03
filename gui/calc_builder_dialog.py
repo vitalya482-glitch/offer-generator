@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
+from gui.ui_style import fit_window
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -101,10 +103,16 @@ class CalcBuilderDialog(QDialog):
         super().__init__(parent)
         self.spec_blocks = spec_blocks
         self.setWindowTitle("Расчёт из спецификаций")
-        self.resize(1180, 760)
+        fit_window(self, 1100, 720)
         self._cost_widgets: dict[str, tuple[QCheckBox, QLineEdit]] = {}
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+        body = QWidget()
+        scroll.setWidget(body)
+        layout = QVBoxLayout(body)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
@@ -125,7 +133,7 @@ class CalcBuilderDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
 
     def _make_template_group(self, template_path: str) -> QGroupBox:
         group = QGroupBox("Шаблон и сохранение")

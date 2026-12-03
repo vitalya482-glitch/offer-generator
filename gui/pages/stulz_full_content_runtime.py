@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import sys
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
-from PySide6.QtWidgets import QApplication, QSizePolicy, QTableWidget, QTextEdit
+from PySide6.QtWidgets import QSizePolicy, QTableWidget, QTextEdit
 
 
 class _PreviewResizeFilter(QObject):
@@ -114,12 +113,6 @@ def _fit_all_main_content(self) -> None:
         _fit_table(spec_table, minimum=90)
 
 
-def refresh_preview(self) -> None:
-    self._stulz_original_refresh_preview_for_full_content()
-    self._ensure_full_content_layout()
-    QTimer.singleShot(0, lambda: self._fit_all_main_content())
-
-
 def refresh_spec_models(self, context=None) -> None:
     self._stulz_original_refresh_spec_models_for_full_content(context)
     self._ensure_full_content_layout()
@@ -132,14 +125,8 @@ def _refresh_calc_position_controls(self) -> None:
     QTimer.singleShot(0, lambda: self._fit_all_main_content())
 
 
-def _install() -> None:
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is None:
-        return
+def install_page_methods(page_class) -> None:
 
-    if not hasattr(page_class, "_stulz_original_refresh_preview_for_full_content"):
-        page_class._stulz_original_refresh_preview_for_full_content = page_class.refresh_preview
     if not hasattr(page_class, "_stulz_original_refresh_spec_models_for_full_content"):
         page_class._stulz_original_refresh_spec_models_for_full_content = page_class.refresh_spec_models
     if not hasattr(page_class, "_stulz_original_refresh_calc_positions_for_full_content"):
@@ -148,20 +135,7 @@ def _install() -> None:
     for name, function in {
         "_ensure_full_content_layout": _ensure_full_content_layout,
         "_fit_all_main_content": _fit_all_main_content,
-        "refresh_preview": refresh_preview,
         "refresh_spec_models": refresh_spec_models,
         "_refresh_calc_position_controls": _refresh_calc_position_controls,
     }.items():
         setattr(page_class, name, function)
-
-    app = QApplication.instance()
-    if app is None:
-        return
-
-    for widget in app.allWidgets():
-        if isinstance(widget, page_class):
-            widget._ensure_full_content_layout()
-            QTimer.singleShot(0, widget._fit_all_main_content)
-
-
-_install()

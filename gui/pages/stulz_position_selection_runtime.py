@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -118,6 +117,11 @@ def _refresh_calc_position_controls(self) -> None:
         table.setRowCount(0)
         return
 
+    display_calc_positions(self, items)
+
+
+def display_calc_positions(self, items) -> None:
+    table = self._stulz_calc_position_table
     state = getattr(self, "_stulz_calc_position_enabled", {})
     current_keys: set[str] = set()
 
@@ -252,57 +256,18 @@ def refresh_spec_models(self, context=None) -> None:
             table.removeRow(row)
 
 
-def refresh_preview(self) -> None:
-    # Existing UI logic already handles financing, specification summary and the
-    # final total. Because make_context now carries disabled Calc indexes and the
-    # final STULZ runtime filters by them, those values are recalculated instantly.
-    self._stulz_original_refresh_preview_for_positions()
-
-    # Remove the old textual position list; it is replaced by the interactive
-    # full-width table directly below the calculation data.
-    text = self.preview.toPlainText()
-    marker = "\nПозиции для КП:"
-    marker_index = text.find(marker)
-    if marker_index >= 0:
-        self.preview.setPlainText(text[:marker_index].rstrip())
-
-    self._refresh_calc_position_controls()
-
-
-def _install() -> None:
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is None:
-        return
+def install_page_methods(page_class) -> None:
 
     # Capture the fully patched methods produced by the previous STULZ runtimes.
     if not hasattr(page_class, "_stulz_original_make_context_for_positions"):
         page_class._stulz_original_make_context_for_positions = page_class.make_context
     if not hasattr(page_class, "_stulz_original_refresh_spec_models_for_positions"):
         page_class._stulz_original_refresh_spec_models_for_positions = page_class.refresh_spec_models
-    if not hasattr(page_class, "_stulz_original_refresh_preview_for_positions"):
-        page_class._stulz_original_refresh_preview_for_positions = page_class.refresh_preview
-
     for name, function in {
         "_ensure_calc_position_controls": _ensure_calc_position_controls,
         "_refresh_calc_position_controls": _refresh_calc_position_controls,
         "_on_calc_position_item_changed": _on_calc_position_item_changed,
         "make_context": make_context,
         "refresh_spec_models": refresh_spec_models,
-        "refresh_preview": refresh_preview,
     }.items():
         setattr(page_class, name, function)
-
-    try:
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is not None:
-            for widget in app.allWidgets():
-                if isinstance(widget, page_class):
-                    widget._ensure_calc_position_controls()
-                    widget.refresh_preview()
-    except Exception:
-        pass
-
-
-_install()

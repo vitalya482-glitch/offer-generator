@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import Qt
+from gui.ui_style import fit_window
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -42,7 +43,7 @@ class ReferenceTableDialog(QDialog):
         self.rows: list[dict[str, str]] = [dict(row) for row in load_rows()]
 
         self.setWindowTitle(title)
-        self.resize(1100, 680)
+        fit_window(self, 980, 660)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -119,11 +120,12 @@ class ReferenceTableDialog(QDialog):
 
     def _fill_table(self, rows: list[dict[str, str]]) -> None:
         self.table.blockSignals(True)
+        self._displayed_rows = list(rows)
         self.table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             for col_index, (_, key) in enumerate(self.columns):
                 item = QTableWidgetItem(str(row.get(key, "")))
-                item.setData(Qt.UserRole, row)
+                item.setData(Qt.UserRole, row_index)
                 self.table.setItem(row_index, col_index, item)
         self.table.resizeColumnsToContents()
         self.table.blockSignals(False)
@@ -134,9 +136,7 @@ class ReferenceTableDialog(QDialog):
             first_item = self.table.item(row_index, 0)
             if first_item is None:
                 continue
-            source_row = first_item.data(Qt.UserRole)
-            if not isinstance(source_row, dict):
-                continue
+            source_row = self._displayed_rows[first_item.data(Qt.UserRole)]
             for col_index, (_, key) in enumerate(self.columns):
                 item = self.table.item(row_index, col_index)
                 source_row[key] = item.text().strip() if item else ""
@@ -158,10 +158,8 @@ class ReferenceTableDialog(QDialog):
         if not selected:
             return
         self._sync_visible_table_to_rows()
-        visible = self._visible_rows()
-        for row_index in selected:
-            if 0 <= row_index < len(visible) and visible[row_index] in self.rows:
-                self.rows.remove(visible[row_index])
+        removed = {id(self._displayed_rows[self.table.item(index, 0).data(Qt.UserRole)]) for index in selected}
+        self.rows = [row for row in self.rows if id(row) not in removed]
         self._fill_table(self._visible_rows())
         self._update_info()
 

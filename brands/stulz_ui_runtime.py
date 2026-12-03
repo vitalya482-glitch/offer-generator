@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel
 
 import brands.stulz_runtime as _runtime
-from core.excel_reader import CachedSheet, parse_model_groups
+from core.excel_reader import parse_model_groups, read_cached_sheet
 
 
 for _name in dir(_runtime):
@@ -58,9 +56,7 @@ def _read_financing(calc_path: Path, sheet_name: str | None) -> dict[str, Any]:
         return result
 
     try:
-        workbook = load_workbook(calc_path, read_only=True, data_only=True)
-        raw_sheet = workbook[sheet_name] if sheet_name and sheet_name in workbook.sheetnames else workbook[workbook.sheetnames[0]]
-        sheet = CachedSheet(raw_sheet)
+        sheet = read_cached_sheet(calc_path, sheet_name)
         groups = parse_model_groups(sheet)
         amount_cols = [amount_col for _qty_col, amount_col, _model in groups]
 
@@ -116,10 +112,6 @@ def _read_financing(calc_path: Path, sheet_name: str | None) -> dict[str, Any]:
         if amounts:
             result["amount"] = max(amounts, key=abs)
 
-        try:
-            workbook.close()
-        except Exception:
-            pass
     except Exception:
         pass
 
@@ -225,80 +217,62 @@ def _set_spec_summary(self, lines: list[str] | str) -> None:
     label.setText(text or "Спецификации пока не прочитаны.")
 
 
-def refresh_preview(self) -> None:
-    """STULZ GUI preview split into calculation info and specification info."""
+def prepare_preview(context, previous, enabled_positions):
+    """Read a snapshot of the offer inputs. This function runs off the Qt thread."""
+    from brands.stulz_legend_runtime import load_calc as load_full_calc
+    from brands.stulz_full_content_runtime import load_calc as apply_offer_settings
+    from gui.pages.stulz_calc_mapping_runtime import match_spec_rows, spec_selection
+    from gui.pages.stulz_position_selection_runtime import _calc_key
 
-    self._ensure_spec_summary_widget()
+    if not context.calc_path.is_file():
+        return [], [], "Excel-файл пока не выбран или не найден.", [], None
 
-    try:
-        context = self.make_context()
-        self.refresh_spec_models(context)
+    source_calc = load_full_calc(context)
+    items = source_calc.items
+    disabled = [
+        i for i, item in enumerate(items) if not enabled_positions.get(_calc_key(i, item), True)
+    ]
+    context.brand_options["stulz_disabled_item_indexes"] = disabled
+    rows = []
+    if context.brand_options.get("stulz_include_specifications", True):
+        rows = match_spec_rows(context, items, previous)
+        rows = [row for i, row in enumerate(rows) if i not in disabled]
+    context.spec_models = [spec_selection(row) for row in rows]
+    calc = apply_offer_settings(context, source_calc=source_calc)
+    raw_text = _runtime.preview(context, calc=calc)
+    left_lines, spec_lines, total_line = _partition_preview(raw_text)
 
-        if not context.calc_path.exists():
-            self.preview.setPlainText("Excel-файл пока не выбран или не найден.")
-            self._set_spec_summary("Спецификации пока не прочитаны.")
-            return
+    financing = _read_financing(context.calc_path, calc.sheet_name)
+    finance_lines: list[str] = []
 
-        raw_text = _runtime.preview(context)
-        left_lines, spec_lines, total_line = _partition_preview(raw_text)
+    if financing.get("found"):
+        percent = financing.get("percent")
+        amount = financing.get("amount")
 
-        calc = _runtime.load_calc(context)
-        financing = _read_financing(context.calc_path, calc.sheet_name)
-        finance_lines: list[str] = []
+        if percent is not None:
+            finance_lines.append(f"Финансирование: {_runtime.format_qty(float(percent))}%")
+        elif amount is None:
+            finance_lines.append("Финансирование: включено")
 
-        if financing.get("found"):
-            percent = financing.get("percent")
-            amount = financing.get("amount")
+        if amount is not None:
+            finance_lines.append(
+                f"Сумма финансирования: {_runtime.format_money(float(amount))} "
+                f"{_runtime.currency_name(calc.currency)}"
+            )
 
-            if percent is not None:
-                finance_lines.append(f"Финансирование: {_runtime.format_qty(float(percent))}%")
-            elif amount is None:
-                finance_lines.append("Финансирование: включено")
+    left_lines = _insert_after(left_lines, "Монтаж/ПНР:", finance_lines)
 
-            if amount is not None:
-                finance_lines.append(
-                    f"Сумма финансирования: {_runtime.format_money(float(amount))} "
-                    f"{_runtime.currency_name(calc.currency)}"
-                )
+    if total_line:
+        if left_lines and left_lines[-1].strip():
+            left_lines.append("")
+        left_lines.append(total_line)
 
-        left_lines = _insert_after(left_lines, "Монтаж/ПНР:", finance_lines)
-
-        if total_line:
-            if left_lines and left_lines[-1].strip():
-                left_lines.append("")
-            left_lines.append(total_line)
-
-        self.preview.setPlainText("\n".join(left_lines))
-        self._set_spec_summary(spec_lines)
-    except Exception as exc:
-        self.preview.setPlainText(f"Не удалось прочитать данные: {exc}")
-        self._set_spec_summary("Не удалось обновить сводку спецификаций.")
-        try:
-            self.refresh_spec_models(None)
-        except Exception:
-            pass
+    text = "\n".join(left_lines).partition("\nПозиции для КП:")[0].rstrip()
+    if spec_lines:
+        text = f"{text}\n\n" + "\n".join(spec_lines)
+    return items, rows, text, spec_lines, calc
 
 
-def _patch_page() -> None:
-    """Apply GUI-only preview improvements after the core STULZ runtime loaded."""
-
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is None:
-        return
-
+def install_page_methods(page_class) -> None:
     page_class._ensure_spec_summary_widget = _ensure_spec_summary_widget
     page_class._set_spec_summary = _set_spec_summary
-    page_class.refresh_preview = refresh_preview
-
-    app = QApplication.instance()
-    if app is None:
-        return
-
-    for widget in app.allWidgets():
-        if isinstance(widget, page_class):
-            widget._ensure_spec_summary_widget()
-            QTimer.singleShot(0, widget.refresh_preview)
-
-
-_patch_page()

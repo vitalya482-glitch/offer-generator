@@ -196,6 +196,7 @@ def infer_specifications_dir(project_dir_text: str, pdf_dirs: list | tuple | Non
     The returned folder is only a default. User can still change it manually.
     """
     from pathlib import Path
+    from functools import cache
     import os
 
     project_text = str(project_dir_text or '').strip().strip('"')
@@ -211,19 +212,21 @@ def infer_specifications_dir(project_dir_text: str, pdf_dirs: list | tuple | Non
 
     candidates = [Path(p) for p in (pdf_dirs or []) if str(p).strip()]
 
+    @cache
     def pdf_features(folder: Path) -> tuple[bool, bool, bool]:
         has_winplan = False
         has_calc = False
         has_any_spec_pdf = False
         try:
-            for item in folder.iterdir():
-                if not item.is_file() or item.suffix.lower() != '.pdf':
-                    continue
-                name = item.name.lower()
-                is_spec = 'winplan' in name or 'win_plan' in name or 'calc' in name or 'option' in name
-                has_any_spec_pdf = has_any_spec_pdf or is_spec
-                has_winplan = has_winplan or 'winplan' in name or 'win_plan' in name
-                has_calc = has_calc or 'calc' in name
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    name = item.name.lower()
+                    if not name.endswith('.pdf') or not item.is_file():
+                        continue
+                    is_spec = 'winplan' in name or 'win_plan' in name or 'calc' in name or 'option' in name
+                    has_any_spec_pdf = has_any_spec_pdf or is_spec
+                    has_winplan = has_winplan or 'winplan' in name or 'win_plan' in name
+                    has_calc = has_calc or 'calc' in name
         except OSError:
             return False, False, False
         return has_winplan, has_calc, has_any_spec_pdf
@@ -238,6 +241,7 @@ def infer_specifications_dir(project_dir_text: str, pdf_dirs: list | tuple | Non
         except Exception:
             return False
 
+    @cache
     def score_pdf_dir(folder: Path) -> tuple[int, int, float, str]:
         has_winplan, has_calc, has_any = pdf_features(folder)
         score = 0

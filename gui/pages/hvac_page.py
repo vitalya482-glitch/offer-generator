@@ -3,10 +3,14 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from core.project_scanner import scan_project_files
 from typing import Iterable
 import ntpath
 import os
 import re
+
+from gui.word_template_combo import load_word_templates
+from gui.offer_button import OfferButton
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -28,7 +32,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from brands.hvac.template_finder import find_default_hvac_template
 from core.excel_calc_parser import (
     CalcItem,
     CalcParseResult,
@@ -43,6 +46,7 @@ from core.final_offer_word_maker import (
     make_final_offer,
 )
 from gui.path_helpers import infer_output_dir
+from core.offer_document import build_currency_terms
 from gui.project_folder_selector import ProjectFolderSelector
 
 
@@ -101,9 +105,8 @@ class HVACPage(QWidget):
 
         self._build_ui()
         self._load_saved_values()
-        self._load_default_template()
 
-        if self.project_dir_path and Path(self.project_dir_path).is_dir():
+        if self.project_dir_path:
             self.scan_project(force=False)
         else:
             self._refresh_auto_data()
@@ -128,7 +131,7 @@ class HVACPage(QWidget):
         header_text.addWidget(title)
         header_text.addWidget(subtitle)
 
-        self.generate_btn = QPushButton("Сформировать КП")
+        self.generate_btn = OfferButton("Сформировать КП")
         self.generate_btn.setObjectName("PrimaryButton")
         self.generate_btn.clicked.connect(self.generate)
         header.addLayout(header_text, stretch=1)
@@ -153,7 +156,6 @@ class HVACPage(QWidget):
         self.sheet_combo.currentTextChanged.connect(self._parse_excel)
 
         self.template_combo = QComboBox()
-        self.template_combo.setEditable(True)
 
         self.output_edit = QLineEdit()
         self.output_edit.setToolTip(self.output_dir_path)
@@ -179,8 +181,8 @@ class HVACPage(QWidget):
             2,
             "Word-шаблон",
             self.template_combo,
-            "Выбрать",
-            self.browse_template_file,
+            None,
+            None,
         )
         self.owner._add_row(
             files_grid,
@@ -273,6 +275,7 @@ class HVACPage(QWidget):
         layout.addWidget(self.status_label)
 
         self.project_selector.pathEdited.connect(self._on_project_text_changed)
+        self.project_edit.editingFinished.connect(self.scan_project)
         self.output_edit.textChanged.connect(self._on_output_text_changed)
         for widget in (
             self.offer_version,
@@ -309,9 +312,7 @@ class HVACPage(QWidget):
         if saved_sheet:
             self.sheet_combo.addItem(saved_sheet)
             self.sheet_combo.setCurrentText(saved_sheet)
-        saved_template = self._saved("hvac/template_path", "")
-        if saved_template and Path(saved_template).is_file():
-            self.owner._add_path_item(self.template_combo, saved_template, is_file=True)
+        load_word_templates(self.template_combo, "HVAC", self._saved("hvac/template_path", ""))
 
     def remember_values(self) -> None:
         self.settings.setValue("hvac/project_dir", self.project_path_text())
@@ -344,12 +345,12 @@ class HVACPage(QWidget):
         self.parse_result = None
         self.items = []
         self.item_checks = []
-        self._set_line_path(self.project_edit, "", is_file=False)
+        self.project_selector.set_project_path("")
         self._set_line_path(self.output_edit, "", is_file=False)
         self.calc_combo.clear()
         self.sheet_combo.clear()
         self.items_table.setRowCount(0)
-        self._load_default_template(clear_first=True)
+        load_word_templates(self.template_combo, "HVAC", "")
         self._refresh_auto_data()
         self._update_status()
 
@@ -392,7 +393,7 @@ class HVACPage(QWidget):
             self.output_dir_path = ""
             self._output_selected_manually = False
             self._set_line_path(self.output_edit, "", is_file=False)
-        self._refresh_project_metadata()
+        self._clear_parsed_items()
         self.remember_values()
 
     def _on_output_text_changed(self) -> None:
@@ -427,55 +428,37 @@ class HVACPage(QWidget):
         self._set_line_path(self.output_edit, path, is_file=False)
         self.remember_values()
 
-    def browse_template_file(self) -> None:
-        current = self._path_from_combo(self.template_combo)
-        start = str(Path(current).parent) if current else self.project_path_text()
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Выберите Word-шаблон HVAC",
-            start,
-            "Word (*.docx)",
-        )
-        if not path:
-            return
-        index = self.owner._find_combo_path(self.template_combo, path)
-        if index < 0:
-            self.owner._add_path_item(self.template_combo, path, is_file=True)
-            index = self.template_combo.count() - 1
-        self.template_combo.setCurrentIndex(index)
-        self.remember_values()
-
-    def _load_default_template(self, *, clear_first: bool = False) -> None:
-        if clear_first:
-            self.template_combo.clear()
-        current = self._path_from_combo(self.template_combo)
-        default_template = find_default_hvac_template()
-        if default_template and self.owner._find_combo_path(self.template_combo, default_template) < 0:
-            self.owner._add_path_item(self.template_combo, default_template, is_file=True)
-        if current:
-            current_index = self.owner._find_combo_path(self.template_combo, current)
-            if current_index >= 0:
-                self.template_combo.setCurrentIndex(current_index)
-                return
-        if default_template:
-            default_index = self.owner._find_combo_path(self.template_combo, default_template)
-            if default_index >= 0:
-                self.template_combo.setCurrentIndex(default_index)
-
     # --------------------------------------------------------------- scan
     def scan_project(self, force: bool = False) -> None:
         project_text = self.project_path_text().strip()
-        project_dir = Path(project_text) if project_text else None
-        if not project_dir or not project_dir.is_dir():
-            self.status_label.setText("Папка проекта не выбрана или недоступна")
+        self._clear_parsed_items()
+        token = self._project_scan_token = object()
+        if not project_text:
+            self.status_label.setText("Папка проекта не выбрана")
             return
+        project_dir = Path(project_text)
+        def scan():
+            if not project_dir.is_dir():
+                raise ValueError("Папка проекта недоступна.")
+            found = scan_project_files(project_dir, use_cache=not force)
+            basis = _find_from_client_dir(project_dir)
+            best = max(found["excel"], key=_calc_file_score, default=None)
+            return found, infer_output_dir(project_text), basis, _list_basis_files(basis), best
+        def current():
+            return token is self._project_scan_token and project_text == self.project_path_text()
+        def loaded(result):
+            if current():
+                found, output, self.from_client_dir, self.basis_files, best = result
+                self._scanned_output = (project_text, output)
+                self._apply_project_scan(found, best)
+        def failed(exc):
+            if current():
+                self.status_label.setText(str(exc))
+        self.owner.run_background(scan, loaded, failed)
 
-        self.project_selector.scan_async(self._apply_project_scan, force=force)
-
-    def _apply_project_scan(self, found: dict[str, list[Path]]) -> None:
+    def _apply_project_scan(self, found: dict[str, list[Path]], best=None) -> None:
         project_dir = Path(self.project_path_text().strip())
-        project_info = self.project_selector.project_info(found.get("pdf_dirs", []))
-        excel_files = [Path(path) for path in found.get("excel", [])]
+        excel_files = found.get("excel", [])
         old_calc = self._path_from_combo(self.calc_combo)
 
         self.calc_combo.blockSignals(True)
@@ -486,7 +469,7 @@ class HVACPage(QWidget):
 
             selected_index = self.owner._find_combo_path(self.calc_combo, old_calc) if old_calc else -1
             if selected_index < 0 and excel_files:
-                best = max(excel_files, key=_calc_file_score)
+                best = best or excel_files[0]
                 selected_index = self.owner._find_combo_path(self.calc_combo, str(best))
             if selected_index >= 0:
                 self.calc_combo.setCurrentIndex(selected_index)
@@ -496,12 +479,11 @@ class HVACPage(QWidget):
         current_output = self.output_path_text().strip()
         output_belongs_to_project = _path_is_inside(current_output, str(project_dir))
         if not current_output or (not self._output_selected_manually and not output_belongs_to_project):
-            self.output_dir_path = project_info.output_dir
+            self.output_dir_path = getattr(self, "_scanned_output", ("", str(project_dir)))[1]
             self._set_line_path(self.output_edit, self.output_dir_path, is_file=False)
 
         self._refresh_project_metadata()
         self.load_sheets(refresh=False)
-        self._parse_excel()
         self.remember_values()
 
     def _refresh_project_metadata(self) -> None:
@@ -514,13 +496,6 @@ class HVACPage(QWidget):
             return
 
         self.client_company = self.project_selector.client_name().strip()
-        project_dir = Path(project_text)
-        if project_dir.is_dir():
-            self.from_client_dir = _find_from_client_dir(project_dir)
-            self.basis_files = _list_basis_files(self.from_client_dir)
-        else:
-            self.from_client_dir = None
-            self.basis_files = []
         self._refresh_auto_data()
 
     def _refresh_auto_data(self) -> None:
@@ -542,21 +517,33 @@ class HVACPage(QWidget):
     # --------------------------------------------------------------- Excel
     def _on_calc_changed(self) -> None:
         self.load_sheets(refresh=False)
-        self._parse_excel()
         self.remember_values()
 
     def load_sheets(self, refresh: bool = True) -> None:
         calc_path = self._path_from_combo(self.calc_combo)
-        if not calc_path or not Path(calc_path).is_file():
-            return
+        self._clear_parsed_items()
+        token = self._sheets_token = object()
+        project = self.project_path_text()
         old_sheet = self.sheet_combo.currentText().strip()
-        try:
-            names = read_sheet_names(calc_path)
-        except Exception as exc:
-            if refresh:
-                QMessageBox.warning(self, "HVAC", f"Не удалось прочитать листы Excel:\n{exc}")
+        self.sheet_combo.blockSignals(True)
+        self.sheet_combo.clear()
+        self.sheet_combo.blockSignals(False)
+        if not calc_path:
             return
 
+        def current():
+            return (self._sheets_token is token and self.project_path_text() == project
+                    and self._path_from_combo(self.calc_combo) == calc_path)
+        def loaded(names):
+            if current():
+                self._display_sheets(names, old_sheet)
+                self._parse_excel()
+        def failed(exc):
+            if current():
+                self.status_label.setText(f"Не удалось прочитать листы Excel: {exc}")
+        self.owner.run_background(lambda: read_sheet_names(calc_path), loaded, failed)
+
+    def _display_sheets(self, names, old_sheet) -> None:
         self.sheet_combo.blockSignals(True)
         try:
             self.sheet_combo.clear()
@@ -570,22 +557,41 @@ class HVACPage(QWidget):
         finally:
             self.sheet_combo.blockSignals(False)
 
-    def _parse_excel(self) -> None:
-        calc_path = self._path_from_combo(self.calc_combo)
-        if not calc_path or not Path(calc_path).is_file():
-            return
-        try:
-            result = parse_calculation(
-                calc_path,
-                sheet_name=self.sheet_combo.currentText().strip() or None,
-                preferred_sheet="DDP_Almaty_20-10(v2)",
-            )
-        except Exception as exc:
-            QMessageBox.warning(self, "HVAC", f"Не удалось разобрать calculation:\n{exc}")
-            return
+    def _clear_parsed_items(self) -> None:
+        self.generate_btn.setEnabled(False)
+        self._parse_token = None
+        self._sheets_token = None
+        self.parse_result = None
+        self.items = []
+        self.item_checks = []
+        self.items_table.setRowCount(0)
 
+    def _parse_excel(self) -> None:
+        self._clear_parsed_items()
+        calc_path = self._path_from_combo(self.calc_combo)
+        if not calc_path:
+            return
+        token = self._parse_token = object()
+        project = self.project_path_text()
+        sheet = self.sheet_combo.currentText().strip() or None
+        def current():
+            return self._parse_token is token and self.project_path_text() == project
+        def loaded(result):
+            if current():
+                self._apply_parsed_excel(result)
+        def failed(exc):
+            if current():
+                self.status_label.setText(f"Не удалось разобрать Excel: {exc}")
+        self.owner.run_background(
+            lambda: parse_calculation(calc_path, sheet_name=sheet, preferred_sheet="DDP_Almaty_20-10(v2)"),
+            loaded, failed,
+        )
+
+    def _apply_parsed_excel(self, result) -> None:
+        self._parsed_project = self.project_path_text()
         self.parse_result = result
         self.items = list(result.items)
+        self.generate_btn.setEnabled(bool(self.items))
         self._apply_detected_delivery_terms(result.delivery_basis)
         if result.engineering.included is not None:
             self.engineering_check.setChecked(result.engineering.included)
@@ -710,13 +716,12 @@ class HVACPage(QWidget):
             )
             return
 
-        items = self._selected_items()
+        items = self._selected_items() if getattr(self, "_parsed_project", "") == project_path else []
         if not items:
             QMessageBox.warning(self, "HVAC", "Не выбраны позиции для КП.")
             return
 
         output_dir = Path(self.output_path_text() or infer_output_dir(project_path))
-        output_dir.mkdir(parents=True, exist_ok=True)
         version = _safe_filename(self.offer_version.text().strip() or "1")
         client = _safe_filename(self.client_company)
         output_path = output_dir / (
@@ -748,8 +753,9 @@ class HVACPage(QWidget):
             }
             for index, item in enumerate(items, start=1)
         ]
-        try:
-            build_result = make_final_offer(
+
+        def write_offer():
+            return make_final_offer(
                 template_path=template_path,
                 output_path=output_path,
                 tags=tags,
@@ -763,28 +769,13 @@ class HVACPage(QWidget):
                 clear_unresolved=True,
                 overwrite=overwrite,
             )
-        except Exception as exc:
-            QMessageBox.critical(self, "HVAC", f"Не удалось сформировать КП:\n{exc}")
-            return
+        self.generate_btn.run(
+            self, write_offer, self._offer_saved,
+            lambda exc: QMessageBox.critical(self, "HVAC", f"Не удалось сформировать КП:\n{exc}"),
+        )
 
+    def _offer_saved(self, build_result) -> None:
         saved_path = Path(build_result.output_path)
-        try:
-            saved_size = saved_path.stat().st_size
-        except OSError as exc:
-            QMessageBox.critical(
-                self,
-                "HVAC",
-                "Word-файл был сформирован, но программа не смогла подтвердить его "
-                f"наличие по пути:\n{saved_path}\n\n{exc}",
-            )
-            return
-        if not saved_path.is_file() or saved_size <= 0:
-            QMessageBox.critical(
-                self,
-                "HVAC",
-                f"Файл не появился или имеет нулевой размер:\n{saved_path}",
-            )
-            return
 
         self.remember_values()
         dialog = QMessageBox(self)
@@ -846,6 +837,7 @@ class HVACPage(QWidget):
             "grand_total": format_money(grand_total),
             "total_price_block": format_amount_in_words(grand_total, currency),
             "currency_name": _currency_name_ru(currency),
+            "currency_terms": build_currency_terms(currency, getattr(self.parse_result, "exchange_rate", None)),
             "payment_terms": self.payment_terms.text().strip(),
             "signer_name": signer.get("name", ""),
             "signer_position": signer.get("position", ""),

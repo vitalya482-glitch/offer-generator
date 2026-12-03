@@ -23,18 +23,21 @@ SKIP_DIRS = {
     "tmp",
 }
 
-_SCAN_CACHE: dict[tuple[str, int], dict[str, list[Path]]] = {}
+# Keep only the last project. Changes below an existing Sales/Suppliers directory
+# do not update the root timestamp, so validate every directory we traversed.
+_scan_cache = None
 
 
-def _root_mtime_ns(project_dir: Path) -> int:
+def _stamp(path: Path) -> int | None:
     try:
-        return project_dir.stat().st_mtime_ns
+        return path.stat().st_mtime_ns
     except OSError:
-        return 0
+        return None
 
 
 def clear_scan_cache() -> None:
-    _SCAN_CACHE.clear()
+    global _scan_cache
+    _scan_cache = None
 
 
 def scan_project_files(project_dir: Path, *, use_cache: bool = True) -> dict[str, list[Path]]:
@@ -42,10 +45,15 @@ def scan_project_files(project_dir: Path, *, use_cache: bool = True) -> dict[str
     if not project_dir.exists():
         return {"excel": [], "word": [], "pdf_dirs": []}
 
-    cache_key = (str(project_dir.resolve()), _root_mtime_ns(project_dir))
-    if use_cache and cache_key in _SCAN_CACHE:
-        return {key: list(value) for key, value in _SCAN_CACHE[cache_key].items()}
+    global _scan_cache
+    root = project_dir.resolve()
+    cached = _scan_cache
+    if use_cache and cached and cached[0] == root:
+        _, stamps, saved = cached
+        if all(_stamp(folder) == stamp for folder, stamp in stamps.items()):
+            return {key: list(value) for key, value in saved.items()}
 
+    stamps = {}
     excel: list[Path] = []
     word: list[Path] = []
     pdf_dirs: set[Path] = set()
@@ -56,6 +64,7 @@ def scan_project_files(project_dir: Path, *, use_cache: bool = True) -> dict[str
             if d not in SKIP_DIRS and not d.startswith(".")
         ]
         root_path = Path(root)
+        stamps[root_path] = _stamp(root_path)
         for filename in files:
             if filename.startswith((".", "~$")):
                 continue
@@ -73,6 +82,5 @@ def scan_project_files(project_dir: Path, *, use_cache: bool = True) -> dict[str
         "word": sorted(word, key=lambda p: p.name.lower()),
         "pdf_dirs": sorted(pdf_dirs, key=lambda p: str(p).lower()),
     }
-    _SCAN_CACHE.clear()
-    _SCAN_CACHE[cache_key] = {key: list(value) for key, value in result.items()}
+    _scan_cache = (project_dir.resolve(), stamps, {key: list(value) for key, value in result.items()})
     return result

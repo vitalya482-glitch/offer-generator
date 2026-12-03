@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import tempfile
+from functools import cache
 from pathlib import Path
 
 from docx import Document
@@ -69,8 +70,8 @@ def _include_specifications(context) -> bool:
     return True
 
 
-def load_calc(context):
-    calc = _BASE_LOAD_CALC(context)
+def load_calc(context, *, source_calc=None):
+    calc = _BASE_LOAD_CALC(context, source_calc=source_calc)
     currency = _selected_currency(context)
     if not currency or str(getattr(calc, "currency", "") or "").upper().strip() == currency:
         return calc
@@ -92,6 +93,9 @@ def build_replacements(context, calc, offer_version=None):
     replacements = dict(_BASE_BUILD_REPLACEMENTS(context, calc, offer_version=offer_version))
     replacements["{{payment_terms}}"] = _payment_terms(context)
     replacements["{{offer_validity}}"] = "30 дней"
+    for key, value in _brand_options(context).get("offer_terms", {}).items():
+        if key in {"payment_terms", "delivery_time", "delivery_terms"}:
+            replacements["{{" + key + "}}"] = value
 
     if not _include_specifications(context):
         intro = str(replacements.get("{{intro_text}}", "") or "")
@@ -103,8 +107,8 @@ def build_replacements(context, calc, offer_version=None):
 
 def preview(context) -> str:
     """Keep the mature preview, but expose final offer controls explicitly."""
-    text = _BASE_PREVIEW(context)
     calc = load_calc(context)
+    text = _BASE_PREVIEW(context, calc=calc)
     include_specs = _include_specifications(context)
     payment = _payment_terms(context)
     currency = str(getattr(calc, "currency", "") or "").upper().strip()
@@ -182,15 +186,15 @@ def _template_without_specifications(template_path: str | Path) -> Path:
     return temp_path
 
 
-def make_offer(context) -> Path:
+def make_offer(context, *, calc=None) -> Path:
     if _include_specifications(context):
-        return _BASE_MAKE_OFFER(context)
+        return _BASE_MAKE_OFFER(context, calc=calc)
 
     temporary_template = _template_without_specifications(context.template_path)
     stripped_context = copy.copy(context)
     stripped_context.template_path = temporary_template
     try:
-        return _BASE_MAKE_OFFER(stripped_context)
+        return _BASE_MAKE_OFFER(stripped_context, calc=calc)
     finally:
         try:
             temporary_template.unlink(missing_ok=True)
@@ -211,9 +215,22 @@ globals()["preview"] = preview
 globals()["make_offer"] = make_offer
 
 
-# Install GUI-only layout layers last: full content -> currency validation ->
-# payment/specification controls. Static imports also ensure PyInstaller includes
-# every runtime module in the small App package.
-import gui.pages.stulz_full_content_runtime as _full_content_ui  # noqa: E402,F401
-import gui.pages.stulz_currency_runtime as _currency_ui  # noqa: E402,F401
-import gui.pages.stulz_offer_options_runtime as _offer_options_ui  # noqa: E402,F401
+@cache
+def install_page_methods(page_class) -> None:
+    from core import stulz_spec_catalog
+    from brands import stulz_legend_runtime, stulz_ui_runtime
+    from gui.pages import (
+        stulz_calc_mapping_runtime, stulz_position_selection_runtime,
+        stulz_full_content_runtime, stulz_currency_runtime, stulz_offer_options_runtime,
+    )
+
+    # Later layers wrap the methods installed by earlier ones. Complete the
+    # chain before constructing any widgets or restoring a project.
+    stulz_spec_catalog.install_page_methods(page_class)
+    stulz_ui_runtime.install_page_methods(page_class)
+    stulz_legend_runtime._install_legend_option_schema()
+    stulz_calc_mapping_runtime.install_page_methods(page_class)
+    stulz_position_selection_runtime.install_page_methods(page_class)
+    stulz_full_content_runtime.install_page_methods(page_class)
+    stulz_currency_runtime.install_page_methods(page_class)
+    stulz_offer_options_runtime.install_page_methods(page_class)

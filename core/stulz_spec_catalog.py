@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 from core.pdf_parsers.stulz_calc_pdf import parse_stulz_calc_totals
@@ -128,54 +126,16 @@ def discover_stulz_spec_entries(spec_dir: str | Path | None) -> list[StulzSpecEn
     return entries
 
 
-def _restore_common_spec_dir(widget: object) -> None:
-    """Repair old saved state that points to one physical specification folder.
-
-    Earlier STULZ builds could remember a single leaf folder such as the Almaty
-    ASR552AS folder. With physical-spec matching enabled that would hide sibling
-    Astana/Karaganda Calc PDFs. If the project-level inferred folder contains
-    more valid Calc PDFs than the saved leaf, automatically move the GUI back to
-    that common parent. Explicit manual PDF selection is handled separately and
-    is never changed here.
-    """
-
-    try:
-        from gui.path_helpers import infer_specifications_dir
-
-        project_text = str(widget.project_path_text() or "").strip()  # type: ignore[attr-defined]
-        current_text = str(widget.spec_path_text() or "").strip()  # type: ignore[attr-defined]
-        if not project_text:
-            return
-
-        inferred_text = str(infer_specifications_dir(project_text) or "").strip()
-        if not inferred_text or inferred_text == current_text:
-            return
-
-        inferred = Path(inferred_text)
-        if not inferred.exists():
-            return
-
-        current_entries = discover_stulz_spec_entries(current_text) if current_text else []
-        inferred_entries = discover_stulz_spec_entries(inferred)
-        if len(inferred_entries) <= len(current_entries):
-            return
-
-        # Only auto-expand a saved folder when it is actually inside the inferred
-        # project specification root. This preserves unrelated user-selected dirs.
-        if current_text:
-            try:
-                Path(current_text).resolve().relative_to(inferred.resolve())
-            except Exception:
-                return
-
-        widget._set_spec_dir_path(str(inferred))  # type: ignore[attr-defined]
-        try:
-            widget.settings.setValue("spec_dir", str(inferred))  # type: ignore[attr-defined]
-            widget.settings.sync()  # type: ignore[attr-defined]
-        except Exception:
-            pass
-    except Exception:
-        return
+def restored_spec_dir(saved: str, inferred: str) -> str:
+    """Expand a legacy leaf selection when its inferred parent contains more models."""
+    if not saved or not Path(saved).is_dir():
+        return inferred
+    current = Path(saved)
+    parent = Path(inferred)
+    if inferred and current != parent and current.resolve().is_relative_to(parent.resolve()):
+        if len(discover_stulz_spec_entries(parent)) > len(discover_stulz_spec_entries(current)):
+            return inferred
+    return saved
 
 
 def _install_data_refresh_controls(widget: object) -> None:
@@ -192,7 +152,7 @@ def _install_data_refresh_controls(widget: object) -> None:
     try:
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QKeySequence, QShortcut
-        from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton
 
         preview = getattr(widget, "preview", None)
         if preview is None:
@@ -225,29 +185,8 @@ def _install_data_refresh_controls(widget: object) -> None:
 
         layout.insertLayout(0, title_row)
 
-        def set_timestamp() -> str:
-            stamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-            refreshed_label.setText(f"Обновлено: {stamp}")
-            return stamp
-
         def refresh_from_disk() -> None:
-            if getattr(widget, "_stulz_data_refresh_busy", False):
-                return
-
-            setattr(widget, "_stulz_data_refresh_busy", True)
-            refresh_button.setEnabled(False)
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                # Re-read the current workbook from disk while keeping the selected
-                # sheet when it still exists. refresh_preview() also re-scans the
-                # physical Calc.pdf specification rows through the runtime patch.
-                widget.load_sheets(refresh=False)  # type: ignore[attr-defined]
-                widget.refresh_preview()  # type: ignore[attr-defined]
-                set_timestamp()
-            finally:
-                QApplication.restoreOverrideCursor()
-                refresh_button.setEnabled(True)
-                setattr(widget, "_stulz_data_refresh_busy", False)
+            widget.load_offer_sheets()  # type: ignore[attr-defined]
 
         refresh_button.clicked.connect(refresh_from_disk)
 
@@ -262,35 +201,12 @@ def _install_data_refresh_controls(widget: object) -> None:
         setattr(widget, "_stulz_data_refresh_callback", refresh_from_disk)
         setattr(widget, "_stulz_data_refresh_installed", True)
 
-        # The preview has already been loaded once by the page constructor when
-        # these runtime controls are injected, so show that initial read time too.
-        set_timestamp()
     except Exception:
         return
 
 
-def _patch_loaded_stulz_page() -> None:
-    """Upgrade an already loaded STULZ page without touching MainWindow.
-
-    brands.stulz_runtime imports this catalog while the STULZ page is already
-    alive. Replacing methods on the original class also updates that existing
-    page instance. The current page is then refreshed once so new controls become
-    visible immediately. CLI use is unaffected because the GUI module is not
-    loaded there.
-    """
-
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    if page_module is None:
-        return
-
-    try:
-        from gui.pages.stulz_page_runtime import StulzPage as RuntimeStulzPage
-    except Exception:
-        return
-
-    page_class = getattr(page_module, "StulzPage", None)
-    if page_class is None or page_class is RuntimeStulzPage:
-        return
+def install_page_methods(page_class) -> None:
+    from gui.pages.stulz_page_runtime import StulzPage as RuntimeStulzPage
 
     for method_name in (
         "_row_metadata",
@@ -311,22 +227,3 @@ def _patch_loaded_stulz_page() -> None:
         "refresh_spec_models",
     ):
         setattr(page_class, method_name, getattr(RuntimeStulzPage, method_name))
-
-    # The STULZ runtime module is first imported from refresh_preview(), after the
-    # original page object has already been constructed. Refresh existing page
-    # instances once so runtime controls appear without reopening the application.
-    try:
-        from PySide6.QtWidgets import QApplication
-
-        for widget in QApplication.allWidgets():
-            if isinstance(widget, page_class):
-                _restore_common_spec_dir(widget)
-                widget._ensure_manual_spec_controls()
-                widget._ensure_description_options_controls()
-                widget.refresh_spec_models()
-                _install_data_refresh_controls(widget)
-    except Exception:
-        pass
-
-
-_patch_loaded_stulz_page()

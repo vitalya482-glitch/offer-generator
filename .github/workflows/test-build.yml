@@ -31,6 +31,21 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      - name: Build C++ CalcMaker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S "CPP core" -B "build/cpp-calc-maker"
+          if ($LASTEXITCODE -ne 0) { throw "CMake configuration for CalcMaker failed." }
+          cmake --build "build/cpp-calc-maker" --config Release
+          if ($LASTEXITCODE -ne 0) { throw "C++ CalcMaker build failed." }
+          if (!(Test-Path "build/cpp-calc-maker/bin/CalcMaker.exe")) {
+            throw "C++ CalcMaker.exe was not created."
+          }
+
+      - name: Run regression tests
+        run: python -m unittest discover -s tests
+
       - name: Check Python syntax
         run: |
           python -m compileall app.py brands core gui config tools
@@ -50,6 +65,8 @@ jobs:
 
           Push-Location "dist/SAM-Offer-Generator"
           try {
+            & ".\CalcMaker.exe" --self-test
+            if ($LASTEXITCODE -ne 0) { throw "CalcMaker self-test failed." }
             $selfCheck = Start-Process -FilePath ".\SAM-Offer-Generator.exe" -ArgumentList "--self-check" -WindowStyle Hidden -Wait -PassThru
             if ($selfCheck.ExitCode -ne 0) {
               throw "SAM-Offer-Generator.exe --self-check failed with exit code $($selfCheck.ExitCode)"

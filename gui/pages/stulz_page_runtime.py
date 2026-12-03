@@ -300,6 +300,7 @@ class StulzPage(_BaseStulzPage):
         """Create a Calc workbook from checked PDF model rows."""
 
         try:
+            from core.cpp_calc_maker import CppCalcMaker
             from core.stulz_calc_writer import StulzCalcWriter
 
             self.validate_calc_parameters()
@@ -321,6 +322,41 @@ class StulzPage(_BaseStulzPage):
                         "Проверьте поле «Папка спецификаций» или обновите её содержимое."
                     )
                 raise ValueError("Отметьте хотя бы одну модель в таблице на вкладке «1. Собрать расчёт».")
+
+            source_currencies = {
+                str(row.get("currency") or "").strip().upper() for row in selected_models
+            }
+            if "" in source_currencies:
+                raise ValueError("В Calc.pdf не определена валюта одной или нескольких выбранных моделей.")
+            if len(source_currencies) != 1:
+                raise ValueError("Для одного Calc выберите модели в одной исходной валюте.")
+            source_currency = next(iter(source_currencies))
+            cpp_result = CppCalcMaker().calculate(
+                [
+                    {
+                        "model": row.get("model"),
+                        "quantity": row.get("qty_value"),
+                        "unit_purchase_price": row.get("unit_purchase_price"),
+                        "currency": row.get("currency"),
+                        "source": row.get("calc_pdf"),
+                        "brand": "Stulz",
+                    }
+                    for row in selected_models
+                ],
+                brand="Stulz",
+                scenario=str(parameters["Условия поставки"]),
+                currency=source_currency,
+                margin_percent=parameters["Маржа, %"],
+                vat_percent=parameters["НДС, %"],
+            )
+            selected_models = [
+                {
+                    **row,
+                    "unit_purchase_price": cpp_result["positions"][index]["unit_price"],
+                    "currency": cpp_result["positions"][index]["currency"],
+                }
+                for index, row in enumerate(selected_models)
+            ]
 
             output_path = Path(parameters["Сохранить Calc"])
             if output_path.exists():

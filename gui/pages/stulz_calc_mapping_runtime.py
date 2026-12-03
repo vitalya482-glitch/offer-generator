@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 
 from core.stulz_spec_catalog import discover_stulz_spec_entries
-from gui.path_helpers import infer_specifications_dir
 
 
 _TRANSLIT = str.maketrans({
@@ -40,6 +38,27 @@ def _norm(value: object) -> str:
 
 def _model_key(value: object) -> str:
     return _norm(value)
+
+
+def _words(value: object) -> list[str]:
+    return re.findall(r"[a-z0-9]+", _plain(value).lower().translate(_TRANSLIT))
+
+
+def _site_qualifier(calc_model: object, spec_model: object) -> str | None:
+    """Return the site beside a complete PDF model, an empty string for a bare model, or None."""
+    spec_key = _model_key(spec_model)
+    if not spec_key:
+        return None
+    calc_text = _plain(calc_model)
+    words = _words(calc_text.partition("+")[0])
+    if _model_key(calc_text) == spec_key or "".join(words) == spec_key:
+        return ""
+    for cut in range(1, len(words)):
+        if "".join(words[cut:]) == spec_key:
+            return " ".join(words[:cut])
+        if "".join(words[:cut]) == spec_key:
+            return " ".join(words[cut:])
+    return None
 
 
 def _format_qty(value: object) -> str:
@@ -79,13 +98,21 @@ def _folder_name(entry: dict[str, object]) -> str:
     return Path(source).name if source else ""
 
 
-def _match_score(item: object, entry: dict[str, object]) -> int:
-    item_model = _model_key(getattr(item, "name", ""))
-    spec_model = _model_key(entry.get("model"))
-    if not item_model or item_model != spec_model:
-        return -100_000
+def matching_site(calc_model: object, entry: dict[str, object]) -> str | None:
+    site = _site_qualifier(calc_model, entry["model"])
+    if site:
+        sources = (*Path(str(entry["source_label"])).parts, _folder_name(entry),
+                   Path(str(entry["calc_pdf"])).stem)
+        if not any(f" {site} " in (" " + " ".join(_words(part)) + " ") for part in sources):
+            return None
+    return site
 
-    score = 1000
+
+def _match_score(item: object, entry: dict[str, object]) -> int | None:
+    site = matching_site(getattr(item, "name", ""), entry)
+    if site is None:
+        return None
+    score = 11000 if site else 1000
     legend = _norm(getattr(item, "legend", ""))
     source = _norm(f"{entry.get('source_dir', '')} {entry.get('source_label', '')}")
     if legend and source:
@@ -104,30 +131,14 @@ def _match_score(item: object, entry: dict[str, object]) -> int:
     return score
 
 
-def _discover_for_context(widget: object, context: object) -> list[dict[str, object]]:
-    entries = [_entry_dict(entry) for entry in discover_stulz_spec_entries(getattr(context, "pdf_dir", None))]
-    if entries:
-        return entries
-
-    project_dir = Path(getattr(context, "project_dir", "") or "")
-    if not project_dir.exists():
-        return []
-
-    candidates = [Path(infer_specifications_dir(str(project_dir))), project_dir]
-    seen: set[str] = set()
-    for candidate in candidates:
-        key = str(candidate).lower()
-        if not key or key in seen or not candidate.exists():
-            continue
-        seen.add(key)
-        found = [_entry_dict(entry) for entry in discover_stulz_spec_entries(candidate)]
-        if found:
-            try:
-                context.pdf_dir = candidate
-                widget._set_spec_dir_path(str(candidate))
-            except Exception:
-                pass
-            return found
+def _discover_for_context(context) -> list[dict[str, object]]:
+    # The project scan already chose the best specifications folder.
+    roots = [context.pdf_dir, context.project_dir] if context.pdf_dir else []
+    for root in dict.fromkeys(roots):
+        entries = [_entry_dict(entry) for entry in discover_stulz_spec_entries(root)]
+        if entries:
+            context.pdf_dir = root
+            return entries
     return []
 
 
@@ -150,6 +161,27 @@ def current_spec_model_state(self) -> dict[str, dict[str, Any]]:
     return state
 
 
+def spec_selection(meta):
+    model = _plain(meta.get("model"))
+    source_dir = _plain(meta.get("source_dir"))
+    qty = meta.get("qty_value", 0)
+    return {
+        "enabled": bool(source_dir),
+        "model": model,
+        "qty": _format_qty(qty),
+        "qty_value": qty,
+        "legend": _plain(meta.get("legend")),
+        "legend_enabled": True,
+        "key": _plain(meta.get("spec_key")),
+        "calc_key": _plain(meta.get("calc_key")),
+        "source_dir": source_dir,
+        "source_label": _plain(meta.get("source_label")),
+        "calc_pdf": _plain(meta.get("calc_pdf")),
+        "spec_model": _plain(meta.get("spec_model")),
+        "mapping_mode": _plain(meta.get("mapping_mode")),
+    }
+
+
 def selected_spec_models(self) -> list[dict[str, object]]:
     """Return Calc-position rows with their concrete physical specification mapping."""
     rows: list[dict[str, object]] = []
@@ -157,25 +189,9 @@ def selected_spec_models(self) -> list[dict[str, object]]:
     for row in range(table.rowCount()):
         meta = _row_metadata(self, table.item(row, 0))
         model = _plain(meta.get("model"))
-        source_dir = _plain(meta.get("source_dir"))
         if not model:
             continue
-        qty = meta.get("qty_value", 0)
-        rows.append({
-            "enabled": bool(source_dir),
-            "model": model,
-            "qty": _format_qty(qty),
-            "qty_value": qty,
-            "legend": _plain(meta.get("legend")),
-            "legend_enabled": True,
-            "key": _plain(meta.get("spec_key")),
-            "calc_key": _plain(meta.get("calc_key")),
-            "source_dir": source_dir,
-            "source_label": _plain(meta.get("source_label")),
-            "calc_pdf": _plain(meta.get("calc_pdf")),
-            "spec_model": _plain(meta.get("spec_model")),
-            "mapping_mode": _plain(meta.get("mapping_mode")),
-        })
+        rows.append(spec_selection(meta))
     return rows
 
 
@@ -306,7 +322,7 @@ def browse_manual_spec_files(self) -> None:
         return
 
     entries = [_entry_dict(entry) for entry in discover_stulz_spec_entries(folder)]
-    matching = [entry for entry in entries if _model_key(entry.get("model")) == _model_key(model)]
+    matching = [entry for entry in entries if matching_site(model, entry) is not None]
     mismatch = False
     if not matching and len(entries) == 1:
         matching = entries
@@ -346,6 +362,7 @@ def browse_manual_spec_files(self) -> None:
     table.item(row, 2).setText(_folder_name(chosen))
     table.item(row, 2).setToolTip(_plain(chosen.get("source_dir")))
     table.item(row, 3).setText("✓ Вручную")
+    self.refresh_preview()
     self.status_label.setText(f"Для позиции «{position_item.text()}» назначена папка спецификации вручную.")
 
 
@@ -368,24 +385,99 @@ def refresh_spec_models(self, context=None) -> None:
     force_auto = bool(getattr(self, "_stulz_force_auto_spec_rematch", False))
     setattr(self, "_stulz_force_auto_spec_rematch", False)
 
+    context = context or self.make_context()
+    try:
+        from brands.stulz_legend_runtime import load_calc
+        items = load_calc(context).items if context.calc_path.is_file() else []
+        rows = match_spec_rows(context, items, {} if force_auto else previous)
+        display_spec_rows(self, rows)
+    except Exception as exc:
+        table.setRowCount(0)
+        self.status_label.setText(f"Не удалось сопоставить позиции Calc со спецификациями: {exc}")
+
+
+def _unique_best(scored):
+    if not scored:
+        return None
+    best = max(score for score, _ in scored)
+    winners = [pair for pair in scored if pair[0] == best]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _automatic_matches(items, specs):
+    # Resolve unambiguous pairs first. The remaining rows can then use the
+    # remaining PDFs without depending on worksheet or directory order.
+    choices = {}
+    for calc_key, item in items.items():
+        choices[calc_key] = [(score, entry["key"]) for entry in specs
+                             if (score := _match_score(item, entry)) is not None]
+    available = {entry["key"]: entry for entry in specs}
+    matches = {}
+    while choices and available:
+        claims = {}
+        for calc_key, candidates in choices.items():
+            best = _unique_best([(score, key) for score, key in candidates if key in available])
+            if best is not None:
+                score, key = best
+                claims.setdefault(key, []).append((score, calc_key))
+        previous_count = len(matches)
+        for key, claimants in claims.items():
+            winner = _unique_best(claimants)
+            if winner is not None:
+                _, calc_key = winner
+                matches[calc_key] = available.pop(key)
+                del choices[calc_key]
+        if len(matches) == previous_count:
+            break
+    return matches
+
+
+def match_spec_rows(context, items, previous):
+    specs = _discover_for_context(context) if items else []
+    by_key = {entry["key"]: entry for entry in specs}
+    positions = {_calc_key(i, item): item for i, item in enumerate(items)}
+    manual = {}
+    for key in positions:
+        old = previous.get(key, {})
+        if old.get("mapping_mode") != "manual" or not old.get("source_dir"):
+            continue
+        spec_key = _plain(old.get("spec_key"))
+        if spec_key in by_key:
+            manual[key] = by_key[spec_key]
+        elif old.get("calc_pdf") and Path(old["calc_pdf"]).is_file():
+            # A manual mapping may point outside the automatic search root.
+            manual[key] = dict(old, key=spec_key)
+    reserved = {entry["key"] for entry in manual.values()}
+    automatic = _automatic_matches({k: v for k, v in positions.items() if k not in manual},
+                                   [e for e in specs if e["key"] not in reserved])
+    rows = []
+    for calc_key, item in positions.items():
+        model = _plain(getattr(item, "name", ""))
+        legend = _plain(getattr(item, "legend", ""))
+        qty = getattr(item, "qty", 0)
+        chosen = manual.get(calc_key) or automatic.get(calc_key)
+        mapping_mode = "manual" if calc_key in manual else "auto"
+        meta = {
+            "calc_key": calc_key,
+            "model": model,
+            "legend": legend,
+            "qty_value": qty,
+            "spec_key": _plain(chosen.get("key")) if chosen else "",
+            "source_dir": _plain(chosen.get("source_dir")) if chosen else "",
+            "source_label": _plain(chosen.get("source_label")) if chosen else "",
+            "calc_pdf": _plain(chosen.get("calc_pdf")) if chosen else "",
+            "spec_model": _plain(chosen.get("spec_model") or chosen.get("model")) if chosen else "",
+            "mapping_mode": mapping_mode if chosen else "",
+        }
+        rows.append(meta)
+    return rows
+
+
+def display_spec_rows(self, rows):
+    table = self.spec_models_table
     self._updating_spec_models = True
     table.blockSignals(True)
     try:
-        context = context or self.make_context()
-        if context.brand != self.brand_name:
-            return
-        if not Path(getattr(context, "calc_path", "") or "").exists():
-            table.setRowCount(0)
-            return
-
-        # Use the legend-aware loader directly; calling the registry here while
-        # the top-level STULZ runtime is importing could recurse into itself.
-        from brands.stulz_legend_runtime import load_calc
-
-        calc = load_calc(context)
-        items = list(getattr(calc, "items", []) or [])
-        specs = _discover_for_context(self, context)
-
         table.setColumnCount(4)
         table.setHorizontalHeaderLabels(["Позиция из Calc", "Кол-во", "Папка спецификации", "Статус"])
         table.setRowCount(0)
@@ -395,80 +487,28 @@ def refresh_spec_models(self, context=None) -> None:
         header.setSectionResizeMode(2, QHeaderView.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
 
-        used_spec_keys: set[str] = set()
         matched_count = 0
-
-        for index, item in enumerate(items):
-            calc_key = _calc_key(index, item)
-            model = _plain(getattr(item, "name", ""))
-            legend = _plain(getattr(item, "legend", ""))
-            qty = getattr(item, "qty", 0)
-
-            chosen: dict[str, object] | None = None
-            mapping_mode = "auto"
-
-            old = previous.get(calc_key) if not force_auto else None
-            if old and _plain(old.get("source_dir")):
-                old_spec_key = _plain(old.get("spec_key"))
-                # Preserve a manual assignment and any still-valid prior auto mapping.
-                chosen = next((entry for entry in specs if _plain(entry.get("key")) == old_spec_key), None)
-                if chosen is None and Path(_plain(old.get("source_dir"))).exists():
-                    chosen = {
-                        "key": old_spec_key,
-                        "model": model,
-                        "qty": qty,
-                        "source_dir": old.get("source_dir", ""),
-                        "source_label": old.get("source_label", ""),
-                        "calc_pdf": old.get("calc_pdf", ""),
-                    }
-                mapping_mode = _plain(old.get("mapping_mode")) or "auto"
-
-            if chosen is None:
-                candidates = [
-                    entry for entry in specs
-                    if _plain(entry.get("key")) not in used_spec_keys
-                    and _model_key(entry.get("model")) == _model_key(model)
-                ]
-                if candidates:
-                    candidates.sort(key=lambda entry: _match_score(item, entry), reverse=True)
-                    chosen = candidates[0]
-                    mapping_mode = "auto"
-
-            if chosen is not None:
-                spec_key = _plain(chosen.get("key"))
-                if spec_key:
-                    used_spec_keys.add(spec_key)
-                matched_count += 1
-
+        for meta in rows:
+            legend, model = meta["legend"], meta["model"]
+            source = meta["source_dir"]
+            matched_count += bool(source)
             row = table.rowCount()
             table.insertRow(row)
             caption = f"{legend} — {model}" if legend else model
             position_item = QTableWidgetItem(caption)
             position_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
 
-            meta = {
-                "calc_key": calc_key,
-                "model": model,
-                "legend": legend,
-                "qty_value": qty,
-                "spec_key": _plain(chosen.get("key")) if chosen else "",
-                "source_dir": _plain(chosen.get("source_dir")) if chosen else "",
-                "source_label": _plain(chosen.get("source_label")) if chosen else "",
-                "calc_pdf": _plain(chosen.get("calc_pdf")) if chosen else "",
-                "spec_model": _plain(chosen.get("spec_model") or chosen.get("model")) if chosen else "",
-                "mapping_mode": mapping_mode if chosen else "",
-            }
             position_item.setData(Qt.UserRole, meta)
 
-            qty_item = QTableWidgetItem(_format_qty(qty))
+            qty_item = QTableWidgetItem(_format_qty(meta["qty_value"]))
             qty_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
 
-            folder_item = QTableWidgetItem(_folder_name(chosen) if chosen else "Не выбрана")
+            folder_item = QTableWidgetItem(Path(source).name if source else "Не выбрана")
             folder_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            if chosen:
-                folder_item.setToolTip(_plain(chosen.get("source_dir")))
+            if source:
+                folder_item.setToolTip(source)
 
-            status_text = "✓ Вручную" if chosen and mapping_mode == "manual" else ("✓ Авто" if chosen else "⚠ Не найдена")
+            status_text = "✓ Вручную" if source and meta["mapping_mode"] == "manual" else ("✓ Авто" if source else "⚠ Не найдена")
             status_item = QTableWidgetItem(status_text)
             status_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
 
@@ -478,7 +518,7 @@ def refresh_spec_models(self, context=None) -> None:
             table.setItem(row, 3, status_item)
 
         table.resizeRowsToContents()
-        total = len(items)
+        total = len(rows)
         if total:
             if matched_count == total:
                 self.status_label.setText(f"Автосопоставление: {matched_count} из {total} позиций Calc связаны со спецификациями.")
@@ -487,19 +527,12 @@ def refresh_spec_models(self, context=None) -> None:
                     f"Спецификации сопоставлены для {matched_count} из {total} позиций Calc. "
                     "Для строк со статусом «Не найдена» выберите папку вручную."
                 )
-    except Exception as exc:
-        table.setRowCount(0)
-        self.status_label.setText(f"Не удалось сопоставить позиции Calc со спецификациями: {exc}")
     finally:
         table.blockSignals(False)
         self._updating_spec_models = False
 
 
-def _install() -> None:
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is None:
-        return
+def install_page_methods(page_class) -> None:
 
     for name, function in {
         "current_spec_model_state": current_spec_model_state,
@@ -512,16 +545,3 @@ def _install() -> None:
         "refresh_spec_models": refresh_spec_models,
     }.items():
         setattr(page_class, name, function)
-
-    try:
-        from PySide6.QtWidgets import QApplication
-        for widget in QApplication.allWidgets():
-            if isinstance(widget, page_class):
-                widget._ensure_calc_mapping_layout()
-                widget._ensure_manual_spec_controls()
-                widget.refresh_spec_models()
-    except Exception:
-        pass
-
-
-_install()

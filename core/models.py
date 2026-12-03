@@ -12,6 +12,7 @@ class OfferItem:
     qty: float
     unit_price: float
     total_price: float
+    source_index: int | None = None
 
 
 @dataclass

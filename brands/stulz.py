@@ -5,7 +5,11 @@ from pathlib import Path
 from typing import Any
 import re
 
-from core.docx_renderer import render_docx
+from core.offer_document import (
+    build_currency_terms as shared_build_currency_terms,
+    build_total_price_block as shared_build_total_price_block,
+    create_commercial_offer,
+)
 from core.excel_reader import parse_stulz_calc
 from core.models import CalcData, OfferContext, OfferItem
 from core.stulz_specification import build_stulz_specification
@@ -334,37 +338,11 @@ def build_intro_text(calc: CalcData) -> str:
     )
 
 def build_total_price_block(calc: CalcData) -> str:
-    vat = 0.0
-    try:
-        vat = float(calc.vat_percent or 0)
-    except Exception:
-        pass
-
-    vat_text = (
-        "без учета НДС"
-        if abs(vat) < 0.001
-        else f"с учетом НДС {format_qty(vat)}%"
-    )
-
-    return (
-        f"{format_money(calc.total_price)} {currency_name(calc.currency)} "
-        f"({money_in_words(calc.total_price, calc.currency)}), "
-        f"{vat_text}."
-    )
+    return shared_build_total_price_block(calc.total_price, calc.currency, calc.vat_percent)
 
 
 def build_currency_terms(calc: CalcData) -> str:
-    if calc.currency.upper() == "EUR":
-        return "Взаиморасчет осуществляется в тенге по курсу БанкаЦентрКредит РК на день оплаты."
-
-    if calc.exchange_rate and calc.exchange_rate > 1.01:
-        return (
-            "Расчет был сделан в тенге согласно курса "
-            f"1 EUR = {format_money(calc.exchange_rate)} тенге, "
-            "при изменении данного курса более чем на 3 тенге будет сделан перерасчет."
-        )
-
-    return "Стоимость указана в валюте коммерческого предложения."
+    return shared_build_currency_terms(calc.currency, calc.exchange_rate)
 
 
 def build_installation_terms(calc: CalcData) -> tuple[str, str]:
@@ -697,19 +675,15 @@ def build_offer_items(context: OfferContext, calc: CalcData, spec_blocks: list[d
 def make_offer(context: OfferContext) -> Path:
     calc = load_calc(context)
     spec_blocks, _warnings = build_specification_blocks(context, calc)
-    offer_version = find_next_offer_version(context.output_dir, context.client_name, calc.sheet_name)
-    replacements = build_replacements(context, calc, offer_version=offer_version)
     items = build_offer_items(context, calc, spec_blocks)
-
-    filename = build_offer_filename(context.client_name, offer_version)
-    output_path = context.output_dir / filename
-
-    return render_docx(
+    return create_commercial_offer(
         template_path=context.template_path,
-        output_path=output_path,
-        replacements=replacements,
+        output_dir=context.output_dir,
+        client_name=context.client_name,
+        sheet_name=calc.sheet_name,
+        replacements_for_version=lambda version: build_replacements(context, calc, offer_version=version),
         items=items,
-        stulz_spec_blocks=spec_blocks,
+        spec_blocks=spec_blocks,
     )
 
 def money_in_words(amount: float, currency: str) -> str:

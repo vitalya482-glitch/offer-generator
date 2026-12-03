@@ -8,6 +8,7 @@ BRANDS = {
     "Stulz": "brands.stulz_full_content_runtime",
     "Riello": "brands.riello",
     "DC Eltek": "brands.dc_eltek",
+    "Data Center": "brands.data_center",
     "Generator": "brands.generator",
     "HVAC": "brands.hvac",
 }

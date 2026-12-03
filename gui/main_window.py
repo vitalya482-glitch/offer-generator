@@ -5,15 +5,14 @@ from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from brands.registry import BRANDS
 if TYPE_CHECKING:
     from core.manager_profile import ManagerProfile
 from core.project_scanner import clear_scan_cache
 from core.runtime_paths import app_icon_path
-from gui.ui_style import stylesheet, ui_scale
+from gui.ui_style import fit_window, stylesheet, ui_scale
 
 APP_FOOTER = """
-Направления: Stulz · Riello · DC Eltek · Generator
+Направления: Stulz · Riello · DC Eltek · Battery · HVAC · Genset · Data Center
 Разработчик: Литвинов Виталий Константинович
 """
 
@@ -83,7 +82,7 @@ def run_gui() -> None:
     class OfferGeneratorWindow(QMainWindow):
         """Главное окно: только каркас приложения и общие сервисы.
 
-        Вся рабочая область справа принадлежит страницам брендов. MainWindow не
+        Вся рабочая область справа принадлежит страницам КП и Calc. MainWindow не
         хранит поля проекта, расчета, шаблонов и не формирует КП — страницы сами
         собирают свои формы, контексты и кнопки действий.
         """
@@ -92,7 +91,8 @@ def run_gui() -> None:
             super().__init__()
             self.settings = QSettings("SAM Group", "SAM Offer Generator")
             self.setWindowTitle("SAM Offer Generator")
-            self.setMinimumSize(900, 620)
+            available = self.screen().availableGeometry()
+            self.setMinimumSize(min(740, available.width() - 32), min(460, available.height() - 64))
 
             icon_path = app_icon_path()
             if icon_path.exists():
@@ -103,6 +103,7 @@ def run_gui() -> None:
             self._last_scale = 0.0
             self._responsive_widgets: list[QWidget] = []
             self._background_jobs: set[_BackgroundTask] = set()
+            self._page_imports: set[int] = set()
             self._loading_count = 0
             self._loading_frames = ("◐", "◓", "◑", "◒")
             self._loading_frame_index = 0
@@ -134,7 +135,9 @@ def run_gui() -> None:
             self.signer_alisher_radio.toggled.connect(self._on_signer_changed)
 
             self._build_ui()
-            self._apply_style()
+            geometry = self.settings.value("window/geometry")
+            if not geometry or not self.restoreGeometry(geometry):
+                fit_window(self, 1260, 840)
 
         # ------------------------- общие настройки -------------------------
         def _saved(self, key: str, default: str) -> str:
@@ -145,6 +148,9 @@ def run_gui() -> None:
             # Главный экран не знает, какие поля хранит бренд. Он сбрасывает общий кэш
             # сканирования и просит каждую страницу очистить свои данные.
             clear_scan_cache()
+            persistent = {key: self.settings.value(key) for key in self.settings.allKeys()
+                          if key.startswith("offer_templates/") or key in
+                          {"calc_template_path", "calc_template_dir", "calc_template_sheet"}}
             for key in (
                 "project_dir",
                 "output_dir",
@@ -165,7 +171,17 @@ def run_gui() -> None:
                     except Exception:
                         pass
 
+            for key in self.settings.allKeys():
+                if key.startswith(("dc_eltek_", "hvac/", "battery/", "genset/", "riello/",
+                                   "riello_offer/", "riello_calc/", "stulz/offer_", "calc_")):
+                    self.settings.remove(key)
+            # Also clear project state on a page which has never been opened.
+            for key in ("offer/project", "offer/client", "offer/calc", "offer/sheet", "offer/reviewed_form"):
+                self.settings.remove(key)
+            for key, value in persistent.items():
+                self.settings.setValue(key, value)
             self.settings.sync()
+            self._notify_pages_settings_changed()
 
         def _open_settings_dialog(self) -> None:
             from gui.settings_dialog import SettingsDialog
@@ -238,12 +254,8 @@ def run_gui() -> None:
             return [
                 page
                 for page in (
-                    getattr(self, "stulz_page", None),
-                    getattr(self, "riello_page", None),
-                    getattr(self, "dc_eltek_page", None),
-                    getattr(self, "battery_page", None),
-                    getattr(self, "hvac_page", None),
-                    getattr(self, "genset_page", None),
+                    getattr(self, "offer_page", None),
+                    getattr(self, "calc_page", None),
                 )
                 if page is not None
             ]
@@ -276,17 +288,14 @@ def run_gui() -> None:
             return "Stulz"
 
         def _tab_index_for_brand(self, brand: str) -> int:
-            if hasattr(self, "brand_tabs"):
-                for i in range(self.brand_tabs.count()):
-                    if self.brand_tabs.tabText(i) == brand:
-                        return i
-            names = list(BRANDS.keys())
-            return names.index(brand) if brand in names else 0
+            return 1 if brand == "Собрать Calc" else 0
 
         def _select_tab_for_brand(self, brand: str) -> None:
-            if not hasattr(self, "brand_tabs"):
-                return
-            self.brand_tabs.setCurrentIndex(self._tab_index_for_brand(brand))
+            if self.brand_tabs.currentIndex() == 1 and getattr(self, "calc_page", None):
+                self.calc_page.select_brand(brand)
+            elif getattr(self, "offer_page", None):
+                from core.template_bindings import direction_id
+                self.offer_page.select_direction(direction_id(brand))
 
         def run_background(self, task, on_success, on_error=None) -> None:
             """Выполняет файловую подготовку вне GUI-потока и показывает индикатор."""
@@ -327,7 +336,7 @@ def run_gui() -> None:
                 self._loading_timer.stop()
 
         def _on_brand_tab_changed(self, index: int) -> None:
-            self.settings.setValue("brand", self._brand_for_tab_index(index))
+            self.settings.setValue("workflow_tab", str(index))
             self.settings.sync()
             # Give Qt time to paint the selected placeholder before importing
             # Excel/PDF/Word dependencies and restoring the page's project.
@@ -338,13 +347,15 @@ def run_gui() -> None:
             module_name, class_name, attribute = self._page_specs[index]
             if getattr(self, attribute, None) is not None:
                 return
-            placeholder = self.brand_tabs.widget(index)
-            label = placeholder.findChild(QLabel)
-            if getattr(self, "_page_import_index", None) == index:
+            if index in self._page_imports:
                 return
-            self._page_import_index = index
+            self._page_imports.add(index)
+            def load():
+                from core.template_bindings import TemplateBindings
+                TemplateBindings(self.settings).migrate()
+                return getattr(import_module(module_name), class_name)
             self.run_background(
-                lambda: getattr(import_module(module_name), class_name),
+                load,
                 lambda page_class: self._finish_page_load(index, attribute, page_class),
                 lambda exc: self._show_page_load_error(index, exc),
             )
@@ -354,10 +365,10 @@ def run_gui() -> None:
                 label = self.brand_tabs.widget(index).findChild(QLabel)
                 if label:
                     label.setText(f"Не удалось загрузить страницу: {error}")
-            self._page_import_index = None
+            self._page_imports.discard(index)
 
         def _finish_page_load(self, index: int, attribute: str, page_class) -> None:
-            self._page_import_index = None
+            self._page_imports.discard(index)
             if index >= self.brand_tabs.count():
                 return
             placeholder = self.brand_tabs.widget(index)
@@ -370,11 +381,12 @@ def run_gui() -> None:
                 return
             setattr(self, attribute, page)
             title = self.brand_tabs.tabText(index)
+            selected_index = self.brand_tabs.currentIndex()
             self.brand_tabs.blockSignals(True)
             try:
                 self.brand_tabs.removeTab(index)
                 self.brand_tabs.insertTab(index, page, title)
-                self.brand_tabs.setCurrentIndex(index)
+                self.brand_tabs.setCurrentIndex(selected_index)
             finally:
                 self.brand_tabs.blockSignals(False)
             placeholder.deleteLater()
@@ -444,15 +456,21 @@ def run_gui() -> None:
             else:
                 grid.setColumnMinimumWidth(2, 92)
 
-        def _card(self, title: str) -> QFrame:
+        def _card(self, title: str, action=None) -> QFrame:
             frame = QFrame()
             frame.setObjectName("Card")
             layout = QVBoxLayout(frame)
-            layout.setContentsMargins(20, 18, 20, 20)
-            layout.setSpacing(12)
+            layout.setContentsMargins(14, 10, 14, 12)
+            layout.setSpacing(7)
             label = QLabel(title)
             label.setObjectName("CardTitle")
-            layout.addWidget(label)
+            if action is None:
+                layout.addWidget(label)
+            else:
+                header = QHBoxLayout()
+                header.addWidget(label, 1)
+                header.addWidget(action)
+                layout.addLayout(header)
             return frame
 
         # ------------------------- layout/styling -------------------------
@@ -464,16 +482,15 @@ def run_gui() -> None:
 
             self.sidebar = QFrame()
             self.sidebar.setObjectName("Sidebar")
-            self.sidebar.setMinimumWidth(220)
             side = QVBoxLayout(self.sidebar)
-            side.setContentsMargins(18, 16, 18, 14)
+            side.setContentsMargins(12, 16, 12, 14)
             side.setSpacing(7)
 
-            brand = QLabel("SAM\nGROUP")
+            brand = QLabel("SAM GROUP")
             brand.setObjectName("Brand")
             title = QLabel("Offer Generator")
             title.setObjectName("SideTitle")
-            subtitle = QLabel("Страницы брендов сами управляют своими расчетами и КП")
+            subtitle = QLabel("Коммерческие предложения и расчёты из данных проекта")
             subtitle.setObjectName("SideSubtitle")
             subtitle.setWordWrap(True)
 
@@ -509,31 +526,27 @@ def run_gui() -> None:
 
             self.content = QFrame()
             self.content.setObjectName("Content")
-            self.content.setMinimumWidth(560)
             content_layout = QVBoxLayout(self.content)
             content_layout.setContentsMargins(34, 28, 34, 28)
             content_layout.setSpacing(18)
 
             self.brand_tabs = QTabWidget()
             self.brand_tabs.setObjectName("BrandTabs")
+            self.brand_tabs.tabBar().setObjectName("WorkflowBar")
             self.brand_tabs.setDocumentMode(True)
 
             self._page_specs = (
-                ("gui.pages.stulz_page", "StulzPage", "stulz_page"),
-                ("gui.pages.riello_workspace", "RielloPage", "riello_page"),
-                ("gui.pages.dc_eltek_page", "DcEltekPage", "dc_eltek_page"),
-                ("gui.pages.battery_page", "BatteryPage", "battery_page"),
-                ("gui.pages.hvac_page", "HVACPage", "hvac_page"),
-                ("gui.pages.genset_page", "GensetPage", "genset_page"),
+                ("gui.pages.offer_page", "OfferPage", "offer_page"),
+                ("gui.pages.calc_workspace", "CalcWorkspace", "calc_page"),
             )
-            for title in ("Stulz", "Riello", "DC Eltek", "Battery", "HVAC", "Genset"):
+            for title in ("Собрать КП", "Собрать Calc"):
                 placeholder = QWidget()
                 layout = QVBoxLayout(placeholder)
                 label = QLabel(f"Загрузка {title}…")
                 label.setAlignment(Qt.AlignCenter)
                 layout.addWidget(label)
                 self.brand_tabs.addTab(placeholder, title)
-            self.brand_tabs.setCurrentIndex(self._tab_index_for_brand(self._saved("brand", "Stulz")))
+            self.brand_tabs.setCurrentIndex(1 if self._saved("workflow_tab", "0") == "1" else 0)
             self.brand_tabs.currentChanged.connect(self._on_brand_tab_changed)
 
             self.loading_indicator = QWidget()
@@ -560,14 +573,6 @@ def run_gui() -> None:
 
             content_layout.addWidget(self.brand_tabs)
 
-            scroll = QScrollArea()
-            scroll.setObjectName("ContentScroll")
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-            scroll.setWidget(self.content)
-
             self.sidebar_scroll = QScrollArea()
             self.sidebar_scroll.setObjectName("SidebarScroll")
             self.sidebar_scroll.setWidgetResizable(True)
@@ -577,7 +582,7 @@ def run_gui() -> None:
             self.sidebar_scroll.setWidget(self.sidebar)
 
             root.addWidget(self.sidebar_scroll)
-            root.addWidget(scroll, stretch=1)
+            root.addWidget(self.content, stretch=1)
             self.setCentralWidget(central)
             self._apply_responsive_metrics(force=True)
 
@@ -590,20 +595,17 @@ def run_gui() -> None:
                 return
             self._last_scale = scale
 
-            sidebar_width = int(max(220, min(240, self.width() * 0.20)))
-            self.sidebar.setFixedWidth(sidebar_width)
-            if hasattr(self, "sidebar_scroll"):
-                self.sidebar_scroll.setFixedWidth(sidebar_width)
+            self.sidebar_scroll.setFixedWidth(168 if scale < 1 else 188)
 
-            content_margin_x = int(22 * scale)
-            content_margin_y = int(20 * scale)
+            content_margin_x = int(16 * scale)
+            content_margin_y = int(10 * scale)
             self.content.layout().setContentsMargins(
                 content_margin_x,
                 content_margin_y,
                 content_margin_x,
                 content_margin_y,
             )
-            self.content.layout().setSpacing(int(16 * scale))
+            self.content.layout().setSpacing(6)
 
             widget_h = int(28 * scale)
             for widget in self._responsive_widgets:
@@ -626,10 +628,13 @@ def run_gui() -> None:
                 return
             self.brand_tabs.setStyleSheet(
                 """
-                QTabWidget#BrandTabs QTabBar::tab {
+                QTabBar#WorkflowBar::tab {
                     color: #344054;
+                    background: transparent;
+                    padding: 6px 14px;
+                    border-bottom: 2px solid #D9DEE6;
                 }
-                QTabWidget#BrandTabs QTabBar::tab:selected {
+                QTabBar#WorkflowBar::tab:selected {
                     color: #D71920;
                     font-weight: 800;
                     border-bottom: 2px solid #D71920;
@@ -656,7 +661,8 @@ def run_gui() -> None:
                         pass
             # Страницы сохраняют собственные поля, а выбранная вкладка
             # принадлежит главному окну и фиксируется последней.
-            self.settings.setValue("brand", self._brand_for_tab_index(self.brand_tabs.currentIndex()))
+            self.settings.setValue("workflow_tab", str(self.brand_tabs.currentIndex()))
+            self.settings.setValue("window/geometry", self.saveGeometry())
             self.settings.setValue("signer_key", self._selected_signer_key())
             self.settings.sync()
             super().closeEvent(event)

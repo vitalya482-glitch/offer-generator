@@ -27,6 +27,8 @@ EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
 
 def should_skip(path: Path) -> bool:
     rel_parts = path.relative_to(ROOT_DIR).parts
+    if rel_parts == ("config", "stulz_missing_options.json"):
+        return True
     if any(part in EXCLUDED_DIRS for part in rel_parts):
         return True
     if path.name.startswith("~$"):

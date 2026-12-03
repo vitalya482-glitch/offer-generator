@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import copy
-import sys
 
 from PySide6.QtWidgets import (
-    QApplication,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -117,7 +115,6 @@ def _apply_specifications_toggle_state(self) -> None:
 
     for name in (
         "spec_models_table",
-        "spec_preview_button",
         "manual_spec_button",
         "auto_spec_button",
     ):
@@ -256,11 +253,7 @@ def refresh_spec_models(self, context=None) -> None:
     self._apply_specifications_toggle_state()
 
 
-def _install() -> None:
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is None:
-        return
+def install_page_methods(page_class) -> None:
 
     originals = {
         "make_context": "_stulz_offer_options_original_make_context",
@@ -289,16 +282,3 @@ def _install() -> None:
         "refresh_spec_models": refresh_spec_models,
     }.items():
         setattr(page_class, name, function)
-
-    app = QApplication.instance()
-    if app is None:
-        return
-
-    for widget in app.allWidgets():
-        if isinstance(widget, page_class):
-            widget._ensure_offer_controls()
-            widget._apply_specifications_toggle_state()
-            widget.refresh_preview()
-
-
-_install()

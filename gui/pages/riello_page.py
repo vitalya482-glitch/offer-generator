@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from brands.registry import get_brand_module
 from core.manager_profile import find_manager_in_project
 from core.models import OfferContext
+from core.riello_excel_exporter import is_riello_calc_template
 from core.riello_price import (
     RielloPriceItem,
     default_price_path,
@@ -77,7 +78,7 @@ class RielloPage(QWidget):
         self.client_edit = QLineEdit(self._saved("riello/client", self._saved("client", "ТОО Example")))
         self.calc_combo = QComboBox()
         self.calc_combo.setEditable(True)
-        saved_calc = self._saved("riello/calc_path", "") or self._saved("calc_template_path", "")
+        saved_calc = self._saved("riello/calc_path", "")
         if saved_calc:
             owner._add_path_item(self.calc_combo, saved_calc, is_file=True)
             self.calc_combo.setCurrentIndex(0)
@@ -211,7 +212,7 @@ class RielloPage(QWidget):
         layout.addWidget(table_card)
         layout.addStretch(1)
 
-        self._load_price_items()
+        self._price_requested = False
         self._load_option_items()
         self.ensure_default_excel_template()
         self._connect_changes()
@@ -257,12 +258,14 @@ class RielloPage(QWidget):
         if not template_path.exists():
             return
         combo = self.calc_combo
+        if not is_riello_calc_template(self._path_from_combo(combo)):
+            combo.clear()
+            self.owner._add_path_item(combo, str(template_path), is_file=True)
+            combo.setCurrentIndex(0)
+            self._set_saved("riello/calc_path", str(template_path))
+            return
         if self.owner._find_combo_path(combo, str(template_path)) < 0:
             self.owner._add_path_item(combo, str(template_path), is_file=True)
-        if not self.owner._path_from_combo(combo).strip():
-            index = self.owner._find_combo_path(combo, str(template_path))
-            if index >= 0:
-                combo.setCurrentIndex(index)
 
     def _connect_changes(self) -> None:
         self.project_selector.pathEdited.connect(self._on_project_dir_changed)
@@ -276,13 +279,23 @@ class RielloPage(QWidget):
         self.option_qty_edit.textChanged.connect(self._on_changed)
         self.models_table.cellClicked.connect(self._on_table_row_clicked)
 
-    def _load_price_items(self) -> None:
-        self._updating = True
-        try:
-            self.price_items = load_price_items(default_price_path())
-            self._reload_ups_models(keep_saved=True)
-        finally:
-            self._updating = False
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._price_requested:
+            self._price_requested = True
+            self.status_label.setText("Читаю PDF-прайс Riello…")
+            self.owner.run_background(lambda: load_price_items(default_price_path()),
+                                      self._apply_price_items, self._price_error)
+
+    def _apply_price_items(self, items) -> None:
+        self.price_items = items
+        self._reload_ups_models(keep_saved=True)
+        self.refresh_summary()
+        self.status_label.setText(f"Прайс Riello загружен. Позиций: {len(items)}.")
+
+    def _price_error(self, exc) -> None:
+        self._price_requested = False
+        self.status_label.setText(f"Прайс Riello недоступен: {exc}")
 
     def _load_option_items(self) -> None:
         self.option_combo.blockSignals(True)
@@ -341,6 +354,9 @@ class RielloPage(QWidget):
         start_dir = str(Path(current_calc).parent) if current_calc else self.project_path_text()
         path, _ = QFileDialog.getOpenFileName(self, "Выберите Excel-шаблон Riello", start_dir, "Excel (*.xlsx *.xlsm)")
         if path:
+            if not is_riello_calc_template(path):
+                QMessageBox.warning(self, "Riello", "Выбранный файл не является шаблоном расчета Riello. Нужны листы DDP, conf и UPS configuration.")
+                return
             index = self.owner._find_combo_path(self.calc_combo, path)
             if index < 0:
                 self.owner._add_path_item(self.calc_combo, path, is_file=True)
@@ -682,6 +698,8 @@ class RielloPage(QWidget):
             raise FileNotFoundError("Выберите существующий Excel-шаблон Riello.")
         if context.calc_path.suffix.lower() not in {".xlsx", ".xlsm"}:
             raise ValueError("Excel-шаблон Riello должен быть файлом .xlsx или .xlsm")
+        if not self.price_items:
+            raise ValueError("Для рабочего расчёта необходим доступный PDF-прайс Riello.")
         if not self.quote_rows:
             raise ValueError("Добавьте хотя бы одну позицию в лист подбора оборудования.")
         if not context.output_dir.exists():
@@ -740,20 +758,14 @@ class RielloPage(QWidget):
         self.save_options()
 
     def on_settings_changed(self) -> None:
-        template_path = self._saved("calc_template_path", "")
-        if template_path:
-            index = self.owner._find_combo_path(self.calc_combo, template_path)
-            if index < 0:
-                self.owner._add_path_item(self.calc_combo, template_path, is_file=True)
-                index = self.calc_combo.count() - 1
-            self.calc_combo.setCurrentIndex(index)
+        self.ensure_default_excel_template()
         self.refresh_summary()
 
     def clear_cache(self) -> None:
         self.project_dir_path = ""
         self.output_dir_path = ""
         self.quote_rows.clear()
-        self._set_line_path(self.project_edit, "", is_file=False)
+        self.project_selector.set_project_path("")
         self.client_edit.clear()
         self.calc_combo.clear()
         self._set_line_path(self.output_edit, "", is_file=False)

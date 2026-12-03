@@ -194,9 +194,12 @@ def _explicit_physical_rows(context: OfferContext, calc: CalcData) -> list[dict[
                 source_index = int(calc_key.split(":", 2)[1])
             except (TypeError, ValueError):
                 source_index = -1
-            if 0 <= source_index < len(calc_items):
-                used_calc_indexes.add(source_index)
-                return calc_items[source_index]
+            for index, item in enumerate(calc_items):
+                original = getattr(item, "source_index", None)
+                if source_index == (index if original is None else original):
+                    used_calc_indexes.add(index)
+                    return item
+            return None
 
         row_model = _model_key(str(row.get("model") or ""))
         for index, item in enumerate(calc_items):
@@ -289,7 +292,7 @@ def _discover_selected_physical_specs(context: OfferContext, calc: CalcData) -> 
     result: list[dict[str, Any]] = []
     calc_items = list(getattr(calc, "items", []) or [])
     for index, entry in enumerate(discover_stulz_spec_entries(context.pdf_dir)):
-        if allowed_keys and _model_key(entry.model) not in allowed_keys:
+        if _model_key(entry.model) not in allowed_keys:
             continue
         matching_item = next(
             (
@@ -317,6 +320,9 @@ def _physical_specs(context: OfferContext, calc: CalcData) -> list[dict[str, Any
     explicit = _explicit_physical_rows(context, calc)
     if explicit:
         return explicit
+
+    if context.spec_models and not any(row.get("enabled", True) for row in context.spec_models):
+        return []
 
     discovered = _discover_selected_physical_specs(context, calc)
     if discovered:

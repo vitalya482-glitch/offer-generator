@@ -30,80 +30,6 @@ class RielloPriceItem:
         return self.model
 
 
-_FALLBACK_ITEMS: tuple[RielloPriceItem, ...] = (
-    RielloPriceItem(
-        model="SRT 20 PM P",
-        code="DSRTK20ANBP0RUA",
-        dimensions='445(19") x 664 x 397(9U)',
-        weight_kg=41,
-        price=3000,
-        section="SRT/SRM Power Modules",
-        description="Силовой модуль для установки в шкафы SRT/SRM Rack Cabinets, параллельная конфигурация, без IN/OUT/BATT кабелей.",
-        power="20 kVA / 20 kW",
-    ),
-    RielloPriceItem(
-        model="SRT 20 PM SP",
-        code="DSRTK20ANBSPRUA",
-        dimensions='445(19") x 664 x 397(9U)',
-        weight_kg=41,
-        price=3540,
-        section="SRT/SRM Power Modules",
-        description="Силовой модуль для установки в коммерческие 19-дюймовые шкафы, с параллельной конфигурацией и комплектом кабелей.",
-        power="20 kVA / 20 kW",
-    ),
-    RielloPriceItem(
-        model="SRT 60 PWC",
-        code="GSRTK60UNB00RUA",
-        dimensions="700 x 750 x 2060",
-        weight_kg=165,
-        price=5100,
-        section="SRT/SRM Rack Cabinets",
-        description="Шкаф SRT Rack Cabinet для установки 3 силовых модулей SRT 20 PM.",
-        power="60 kVA / 60 kW",
-    ),
-    RielloPriceItem(
-        model="SRM 60 PWC",
-        code="GSRMK60UNB00RUA",
-        dimensions="700 x 750 x 2060",
-        weight_kg=165,
-        price=5700,
-        section="SRT/SRM Rack Cabinets",
-        description="Шкаф SRM Rack Cabinet для установки 3 силовых модулей SRM 20 PM.",
-        power="60 kVA / 60 kW",
-    ),
-    RielloPriceItem(
-        model="S3T 100",
-        code="ES3TM10ANB00RUA",
-        dimensions="500x830x1600",
-        weight_kg=180,
-        price=10725,
-        section="Series Sentryum S3T",
-        description="ИБП Riello Sentryum S3T.",
-        power="100 kVA / 100 kW",
-    ),
-    RielloPriceItem(
-        model="MHT 100",
-        code="EMHTM10ANB00RUB",
-        dimensions="800 x 850 x 1900",
-        weight_kg=700,
-        price=10455,
-        section="Series Master HP MHT",
-        description="ИБП Riello Master HP MHT.",
-        power="100 kVA / 90 kW",
-    ),
-    RielloPriceItem(
-        model="MHE 100",
-        code="EMHEM10ANB00RUB",
-        dimensions="800 x 850 x 1900",
-        weight_kg=850,
-        price=13070,
-        section="Series Master HE MHE",
-        description="ИБП Riello Master HE MHE.",
-        power="100 kVA / 100 kW",
-    ),
-)
-
-
 _MODEL_PREFIXES = ("SDU", "S3T", "S3M", "SRT", "SRM", "MHT", "MHE", "NXE")
 _MODEL_RE = re.compile(r"^(?:" + "|".join(_MODEL_PREFIXES) + r")\b[ A-Z0-9+*/().,\-\"]*$", re.IGNORECASE)
 _CODE_RE = re.compile(r"^[A-Z]{1,6}[A-Z0-9]{6,}$")
@@ -348,11 +274,13 @@ def _parse_pdf_lines(lines: list[tuple[int, str]]) -> list[RielloPriceItem]:
 def parse_price_pdf(pdf_path: str | Path | None = None) -> list[RielloPriceItem]:
     path = Path(pdf_path) if pdf_path else default_price_path()
     if not path.exists():
-        return list(_FALLBACK_ITEMS)
+        raise FileNotFoundError(f"Не найден PDF-прайс Riello: {path}")
 
     lines = _extract_pdf_lines(path)
     items = _parse_pdf_lines(lines)
-    return items or list(_FALLBACK_ITEMS)
+    if not items:
+        raise ValueError("В PDF-прайсе Riello не найдены позиции с ценами.")
+    return items
 
 
 def load_price_items(pdf_path: str | Path | None = None) -> list[RielloPriceItem]:

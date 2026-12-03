@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from copy import copy
 from datetime import datetime
+from core.utils import check_supplier_total
 from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping
 
+from core.output_files import staged_output
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.styles import Alignment, Border, Font, Side
@@ -38,7 +40,6 @@ class ExcelCalcMaker:
             raise FileNotFoundError(f"Excel-шаблон расчёта не найден: {template}")
         destination_dir = Path(output_dir)
         destination_dir.mkdir(parents=True, exist_ok=True)
-        output_path = self.next_output_path(destination_dir, brand, client_name, now=now)
 
         # Riello's template contains an external-link relationship referenced by
         # its defined names. Dropping it while preserving those names makes
@@ -54,7 +55,14 @@ class ExcelCalcMaker:
                 workbook.calculation.forceFullCalc = True
             except AttributeError:
                 pass
-            workbook.save(output_path)
+            while True:
+                output_path = self.next_output_path(destination_dir, brand, client_name, now=now)
+                try:
+                    with staged_output(output_path) as temporary:
+                        workbook.save(temporary)
+                    break
+                except FileExistsError:
+                    continue
         finally:
             workbook.close()
         return output_path
@@ -95,6 +103,7 @@ class ExcelCalcMaker:
                 raise ValueError(f"Количество позиции «{name}» должно быть больше нуля.")
             if unit_price < 0:
                 raise ValueError(f"Цена позиции «{name}» не может быть отрицательной.")
+            check_supplier_total(name, quantity, unit_price, source.get("total"))
             result.append({
                 "name": name,
                 "brand": cls._text(source.get("brand")),
@@ -126,13 +135,13 @@ class ExcelCalcMaker:
         cls._clear_cells(conf, 3, max(conf.max_row, len(rows) + 3), 2, 8)
         start = 3
         for row_number, item in enumerate(rows, start=start):
-            conf.cell(row_number, 2).value = item["name"]
-            conf.cell(row_number, 3).value = item["brand"]
+            cls._write_text(conf.cell(row_number, 2), item["name"])
+            cls._write_text(conf.cell(row_number, 3), item["brand"])
             conf.cell(row_number, 4).value = item["unit_price"]
             conf.cell(row_number, 5).value = item["quantity"]
             conf.cell(row_number, 6).value = f"=D{row_number}*E{row_number}"
-            conf.cell(row_number, 7).value = currency
-            conf.cell(row_number, 8).value = item["delivery_terms"]
+            cls._write_text(conf.cell(row_number, 7), currency)
+            cls._write_text(conf.cell(row_number, 8), item["delivery_terms"])
             for column in (4, 6):
                 conf.cell(row_number, column).number_format = "#,##0.00"
         conf_total = start + len(rows)
@@ -157,12 +166,12 @@ class ExcelCalcMaker:
             row_number = data_start + offset
             if row_number != data_start:
                 cls._copy_row_style(config, data_start, row_number, 2, 9)
-            config.cell(row_number, 2).value = item["name"]
-            config.cell(row_number, 3).value = item["brand"]
+            cls._write_text(config.cell(row_number, 2), item["name"])
+            cls._write_text(config.cell(row_number, 3), item["brand"])
             config.cell(row_number, 6).value = item["unit_price"]
             config.cell(row_number, 7).value = item["quantity"]
             config.cell(row_number, 8).value = f"=G{row_number}*F{row_number}"
-            config.cell(row_number, 9).value = item["delivery_terms"]
+            cls._write_text(config.cell(row_number, 9), item["delivery_terms"])
             config.cell(row_number, 6).number_format = "#,##0.00"
             config.cell(row_number, 8).number_format = "#,##0.00"
             for column in range(2, 10):
@@ -219,14 +228,14 @@ class ExcelCalcMaker:
 
             column_letter = get_column_letter(column)
             conf_row = conf_start + offset
-            worksheet.cell(2, column).value = item["name"]
-            worksheet.cell(3, column).value = item["brand"]
+            cls._write_text(worksheet.cell(2, column), item["name"])
+            cls._write_text(worksheet.cell(3, column), item["brand"])
             worksheet.cell(4, column).value = item["quantity"]
             worksheet.cell(5, column).value = 0  # The price source does not provide weight.
             worksheet.cell(6, column).value = f"=conf!D{conf_row}"
             worksheet.cell(7, column).value = 1
             worksheet.cell(8, column).value = f"={column_letter}4*{column_letter}6*{column_letter}7"
-            worksheet.cell(12, column).value = item["delivery_terms"]
+            cls._write_text(worksheet.cell(12, column), item["delivery_terms"])
             worksheet.cell(36, column).value = f"=ROUND({column_letter}35/{column_letter}4,0.5)"
             worksheet.cell(37, column).value = f"={column_letter}36*{column_letter}4"
 
@@ -279,6 +288,8 @@ class ExcelCalcMaker:
         for offset, row in enumerate(rows):
             row_number = data_start + offset
             ws.append([row["name"], row["brand"], row["quantity"], row["unit_price"], f"=C{row_number}*D{row_number}", currency, row["delivery_terms"]])
+            for column in (1, 2, 6, 7):
+                ws.cell(row_number, column).data_type = "s"
         total_row = data_start + len(rows)
         ws.cell(total_row, 1).value = "TOTAL"
         ws.cell(total_row, 5).value = f"=SUM(E{data_start}:E{total_row - 1})"
@@ -291,6 +302,11 @@ class ExcelCalcMaker:
         for column, width in enumerate((48, 22, 14, 18, 18, 14, 30), start=1):
             ws.column_dimensions[chr(64 + column)].width = width
         ws.freeze_panes = "A4"
+
+    @staticmethod
+    def _write_text(cell, value: str) -> None:
+        cell.value = value
+        cell.data_type = "s"
 
     @staticmethod
     def _clear_cells(ws, min_row: int, max_row: int, min_col: int, max_col: int) -> None:

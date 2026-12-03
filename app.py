@@ -39,6 +39,11 @@ from gui.main_window import run_gui
 APP_DIR = app_root()
 
 SELF_CHECK_MODULES = (
+    "core.offer_workflow",
+    "core.template_bindings",
+    "brands.data_center",
+    "gui.pages.offer_page",
+    "gui.pages.calc_workspace",
     "brands.registry",
     "brands.stulz_full_content_runtime",
     "brands.stulz_position_selection_runtime",
@@ -88,7 +93,7 @@ def run_self_check() -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="SAM Offer Generator")
-    parser.add_argument("--brand", choices=list(BRANDS.keys()), help="Open a specific brand tab")
+    parser.add_argument("--brand", choices=list(BRANDS.keys()), help="Legacy direction argument (GUI restores its saved workflow)")
     parser.add_argument("--project", help="Project folder path")
     parser.add_argument("--input", help="Input calculation file")
     parser.add_argument("--output", help="Output folder path")

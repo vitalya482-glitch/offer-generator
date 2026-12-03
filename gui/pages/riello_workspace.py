@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
 
 from core.excel_parser_to_calc import ExcelParserToCalc
 from core.excel_calc_maker import ExcelCalcMaker
+from core.utils import check_supplier_total
+from gui.path_helpers import infer_output_dir
 from core.runtime_paths import resource_path
 from gui.pages.riello_offer_page import RielloOfferPage
 from gui.pages.riello_page import RielloPage as RielloSelectionPage
@@ -43,11 +45,11 @@ class _ContentSizedTableWidget(QTableWidget):
 
 
 class RielloPage(QWidget):
-    """Riello workspace split into Calc, offer and price-list stages."""
+    """Riello offer workflow with optional legacy Calc tools."""
 
     brand_name = "Riello"
 
-    def __init__(self, owner) -> None:
+    def __init__(self, owner, *, calc_only: bool = False) -> None:
         super().__init__(owner)
         self.owner = owner
 
@@ -61,29 +63,25 @@ class RielloPage(QWidget):
         # current, already working Riello flow and remains the source for the
         # future Calc assembly stage.
         self.selection_page = RielloSelectionPage(owner)
-        self.offer_page = RielloOfferPage(owner)
+        self.offer_page = None if calc_only else RielloOfferPage(owner)
         self.calc_stage = self._build_calc_stage()
 
-        self.tabs.addTab(self.calc_stage, "1. Собрать расчёт Calc")
-        self.tabs.addTab(self.offer_page, "2. Собрать КП")
-        self.tabs.addTab(self.selection_page, "3. Позиции по прайсу")
+        if self.offer_page is not None:
+            self.tabs.addTab(self.offer_page, "КП из Excel")
+        self.tabs.addTab(self.calc_stage, "Дополнительно: создать Calc")
+        self.tabs.addTab(self.selection_page, "Дополнительно: прайс")
         self.tabs.currentChanged.connect(self._on_stage_changed)
         layout.addWidget(self.tabs)
 
-        saved_stage = str(owner.settings.value("riello/workspace_tab", "0") or "0")
+        saved_stage = "0" if calc_only else str(owner.settings.value("riello/workspace_tab_v2", "0") or "0")
         try:
             self.tabs.setCurrentIndex(max(0, min(2, int(saved_stage))))
         except Exception:
             self.tabs.setCurrentIndex(0)
 
     def _on_stage_changed(self, index: int) -> None:
-        self.owner.settings.setValue("riello/workspace_tab", index)
+        self.owner.settings.setValue("riello/workspace_tab_v2", index)
         self.owner.settings.sync()
-        if index == 1:
-            try:
-                self.offer_page.refresh_preview()
-            except Exception:
-                pass
 
     def _build_calc_stage(self) -> QWidget:
         """Build the Calc source selection and position review stage."""
@@ -132,10 +130,6 @@ class RielloPage(QWidget):
 
         self._parser = ExcelParserToCalc()
         self._source_path = ""
-        saved_source = str(self.owner.settings.value("riello_calc/price_file", "") or "")
-        saved_sheet = str(self.owner.settings.value("riello_calc/price_sheet", "") or "")
-        if saved_source:
-            self._set_price_source(saved_source, preferred_sheet=saved_sheet, silent=True)
 
         card = self.owner._card("Состав расчёта")
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
@@ -195,6 +189,11 @@ class RielloPage(QWidget):
         # Keep the content at its natural height and let the scroll area handle
         # any overflow instead.
         layout.addStretch(1)
+        saved_source = str(self.owner.settings.value("riello_calc/price_file", "") or "")
+        saved_sheet = str(self.owner.settings.value("riello_calc/price_sheet", "") or "")
+        if saved_source:
+            self._set_price_source(saved_source, preferred_sheet=saved_sheet, silent=True)
+
         return page
 
     def _on_calc_project_changed(self, _old_path: str, _new_path: str) -> None:
@@ -205,6 +204,7 @@ class RielloPage(QWidget):
             self._clear_price_source()
 
     def _clear_price_source(self) -> None:
+        self._invalidate_calc_rows()
         self._source_path = ""
         self.price_file_edit.clear()
         self.price_file_edit.setToolTip("")
@@ -214,10 +214,6 @@ class RielloPage(QWidget):
         self.sheet_combo.blockSignals(False)
         self.owner.settings.remove("riello_calc/price_file")
         self.owner.settings.remove("riello_calc/price_sheet")
-        self._calc_rows = []
-        self.calc_results.setRowCount(0)
-        self.calc_summary.clear()
-        self.generate_calc_button.setEnabled(False)
         self.calc_status.setText("Выберите Excel-файл с ценами и лист источника.")
 
     def _browse_price_file(self) -> None:
@@ -241,6 +237,7 @@ class RielloPage(QWidget):
             self._set_price_source(selected)
 
     def _set_price_source(self, file_path: str, *, preferred_sheet: str = "", silent: bool = False) -> None:
+        self._invalidate_calc_rows()
         try:
             sources = self._parser.list_price_sources(self.calc_selector.project_path_text())
             resolved = str(Path(file_path).resolve()).casefold()
@@ -278,9 +275,19 @@ class RielloPage(QWidget):
             self.calc_status.setText(f"Выберите лист в файле «{Path(file_path).name}».")
 
     def _on_sheet_changed(self, index: int) -> None:
+        self._invalidate_calc_rows()
         sheet_name = str(self.sheet_combo.itemData(index) or "")
         if sheet_name:
             self.owner.settings.setValue("riello_calc/price_sheet", sheet_name)
+
+    def _invalidate_calc_rows(self) -> None:
+        self._parse_token = None
+        self.parse_button.setEnabled(True)
+        self.parse_button.setText("Собрать данные из прайсов")
+        self._calc_rows = []
+        self.calc_results.setRowCount(0)
+        self.calc_summary.clear()
+        self.generate_calc_button.setEnabled(False)
 
     def selected_calc_rows(self) -> list[dict]:
         """Return only rows checked for inclusion in the future Calc build."""
@@ -305,51 +312,79 @@ class RielloPage(QWidget):
             self.calc_status.setText("Ошибка: выберите лист источника цен.")
             return
 
+        self._invalidate_calc_rows()
+        token = self._parse_token = object()
         self.parse_button.setEnabled(False)
         self.parse_button.setText("Читаю Excel…")
         self.calc_status.setText("Читаю выбранный источник цен…")
-        try:
-            result = self._parser.parse(project_path, source_file=source_file, sheet_name=sheet_name)
-            if not result["ok"]:
-                self.calc_status.setText(f"Ошибка: {result['error']}")
-                self.calc_results.setRowCount(0)
-                self._calc_rows = []
-                self.calc_summary.clear()
-                self.generate_calc_button.setEnabled(False)
+
+        def finish(result):
+            if self._parse_token is not token:
                 return
-            self._populate_calc_table(result["rows"])
-            self.calc_status.setText(f"Источник: «{Path(source_file).name}», лист «{sheet_name}». Снимите отметку, чтобы исключить позицию.")
-        except Exception as exc:
-            self.calc_status.setText(f"Ошибка разбора прайсов: {exc}")
-            self.calc_results.setRowCount(0)
-            self._calc_rows = []
-            self.calc_summary.clear()
-            self.generate_calc_button.setEnabled(False)
-        finally:
             self.parse_button.setEnabled(True)
             self.parse_button.setText("Собрать данные из прайсов")
+            if result["ok"]:
+                self._populate_calc_table(result["rows"])
+                self.calc_status.setText(f"Источник: «{Path(source_file).name}», лист «{sheet_name}».")
+            else:
+                self.calc_status.setText(f"Ошибка: {result['error']}")
+
+        self.owner.run_background(
+            lambda: self._parser.parse(project_path, source_file=source_file, sheet_name=sheet_name),
+            finish, lambda exc: finish({"ok": False, "error": str(exc)}),
+        )
 
     def _generate_calc(self) -> None:
         rows = self.selected_calc_rows()
         if not rows:
             self.calc_status.setText("Выберите хотя бы одну позицию для расчёта.")
             return
-        project = self.calc_selector.project_info()
-        if not project.path:
+        project = self.calc_selector.project_path_text()
+        client = self.calc_selector.client_name() or Path(project).name
+        if not project:
             self.calc_status.setText("Сначала выберите папку проекта.")
             return
 
         template = resource_path(Path("templates") / "riello" / "calc_08-04-26 UPS.xlsx")
         self.generate_calc_button.setEnabled(False)
         self.generate_calc_button.setText("Формирую Calc…")
-        try:
-            output = ExcelCalcMaker().make_calc(
+        def write_calc():
+            from core.cpp_calc_maker import CppCalcMaker
+
+            currencies = {str(row.get("currency") or "").strip().upper() for row in rows}
+            currencies.discard("")
+            if len(currencies) != 1:
+                raise ValueError("Для запуска общего расчёта C++ выберите позиции в одной валюте.")
+            currency = next(iter(currencies))
+            cpp_result = CppCalcMaker().calculate(
                 rows,
                 brand=self.brand_name,
-                client_name=project.client_name or Path(project.path).name,
-                template_path=template,
-                output_dir=project.output_dir or project.path,
+                scenario="Riello Calc",
+                currency=currency,
             )
+            normalized = [
+                {
+                    **row,
+                    "unit_price": cpp_result["positions"][index]["unit_price"],
+                    "total": cpp_result["positions"][index]["total"],
+                }
+                for index, row in enumerate(rows)
+            ]
+            return ExcelCalcMaker().make_calc(
+                normalized,
+                brand=self.brand_name,
+                client_name=client,
+                template_path=template,
+                output_dir=infer_output_dir(project) or project,
+            )
+
+        def restore():
+            self.setEnabled(True)
+            self.generate_calc_button.setText("Сформировать Calc из выбранных позиций")
+            self.generate_calc_button.setEnabled(bool(self.selected_calc_rows()))
+
+        def saved(output):
+            restore()
             self.calc_status.setText(f"Calc сформирован: {output}")
             self.calc_status.setToolTip(str(output))
             message = QMessageBox(self)
@@ -367,11 +402,12 @@ class RielloPage(QWidget):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(output)))
             elif clicked == open_folder_button:
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(output.parent)))
-        except Exception as exc:
+        def failed(exc):
+            restore()
             self.calc_status.setText(f"Не удалось сформировать Calc: {exc}")
-        finally:
-            self.generate_calc_button.setText("Сформировать Calc из выбранных позиций")
-            self.generate_calc_button.setEnabled(bool(self.selected_calc_rows()))
+
+        self.setEnabled(False)
+        self.owner.run_background(write_calc, saved, failed)
 
     def _populate_calc_table(self, rows: list[dict]) -> None:
         self._calc_rows = [dict(row) for row in rows]
@@ -430,6 +466,12 @@ class RielloPage(QWidget):
             lines.extend(f"  {currency}: {self._format_number(total)}" for currency, total in totals_by_currency.items())
         else:
             lines.append("  —")
+        try:
+            for row in rows:
+                check_supplier_total(row["name"], row["quantity"], row["unit_price"], row.get("total"))
+        except ValueError as exc:
+            lines.append(str(exc))
+            self.generate_calc_button.setEnabled(False)
         self.calc_summary.setPlainText("\n".join(lines))
 
     @staticmethod
@@ -471,6 +513,7 @@ class RielloPage(QWidget):
 
     def clear_cache(self) -> None:
         self.calc_selector.set_project_path("")
+        self._clear_price_source()
         self.owner.settings.remove("riello_calc/project_dir")
         for page in (self.selection_page, self.offer_page):
             if hasattr(page, "clear_cache"):

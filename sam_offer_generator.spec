@@ -1,8 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
+cpp_calc_maker = Path(SPECPATH).resolve() / "build" / "cpp-calc-maker" / "bin" / "CalcMaker.exe"
+if not cpp_calc_maker.is_file():
+    raise FileNotFoundError(
+        f"C++ CalcMaker was not built: {cpp_calc_maker}. "
+        "Run scripts/build-cpp-calcmaker.ps1 before packaging the application."
+    )
 
 hiddenimports = [
     "openpyxl",
@@ -39,6 +47,7 @@ hiddenimports = [
     "brands.hvac",
     "core.final_offer_word_maker",
     "core.lvk_updater_launcher",
+    "core.cpp_calc_maker",
     "gui.main_window",
     "gui.pages.stulz_calc_mapping_runtime",
     "gui.pages.stulz_currency_runtime",
@@ -73,7 +82,8 @@ datas += [
     ("assets", "assets"),
     ("templates", "templates"),
     ("prices", "prices"),
-    ("config", "config"),
+    *((str(path), "config") for path in (Path(SPECPATH) / "config").iterdir()
+      if path.is_file() and path.name != "stulz_missing_options.json"),
     ("config.example.json", "."),
     ("requirements.txt", "."),
     ("app.update.json", "."),
@@ -86,7 +96,7 @@ datas += [
 app_a = Analysis(
     ["app.py"],
     pathex=[],
-    binaries=[],
+    binaries=[(str(cpp_calc_maker), ".")],
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

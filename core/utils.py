@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import json
 import re
 from pathlib import Path
@@ -104,3 +106,15 @@ def currency_label(currency: str) -> str:
 
 def currency_suffix(currency: str) -> str:
     return {"KZT": "тенге", "EUR": "EUR", "USD": "USD", "RUB": "RUB"}.get(currency.upper(), currency)
+
+
+def check_supplier_total(name, quantity, unit_price, total) -> None:
+    """Reject an unexplained difference before passing a supplier row to a calculator."""
+    if total is None:
+        return
+    cents = Decimal("0.01")
+    expected = Decimal(str(quantity)) * Decimal(str(unit_price))
+    supplied = Decimal(str(total).replace(",", "."))
+    if not supplied.is_finite() or supplied.quantize(cents) != expected.quantize(cents):
+        raise ValueError(f"«{name}»: сумма поставщика {supplied} расходится "
+                         f"с количеством × ценой ({expected}). Уточните цену или скидку в прайсе.")

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
+from gui.ui_style import fit_window
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -53,7 +54,7 @@ class SpecPreviewDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Предпросмотр спецификаций")
-        self.resize(1200, 760)
+        fit_window(self, 1120, 720)
         self._description_checkboxes: dict[str, QCheckBox] = {}
         self._initial_description_options = default_description_options()
         if description_options:

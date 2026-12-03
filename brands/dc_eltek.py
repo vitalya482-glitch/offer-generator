@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 import re
 import sys
@@ -10,6 +11,7 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 from core.excel_calc_parser import parse_calculation
+from core.offer_document import build_currency_terms as shared_build_currency_terms
 
 try:
     from core.models import OfferContext
@@ -710,11 +712,11 @@ def _extract_single_vat_percent(
 
 
 def detect_offer_layout(calc_path: str | Path, sheet_name: str) -> dict[str, int | None]:
-    matrix, _formats, max_row, _max_col = _read_sheet_matrix_with_formats(
-        calc_path,
-        sheet_name,
-    )
+    matrix, max_row, _ = _read_sheet_matrix(calc_path, sheet_name)
+    return _detect_offer_layout(matrix, max_row)
 
+
+def _detect_offer_layout(matrix: dict[int, dict[int, Any]], max_row: int) -> dict[str, int | None]:
     name_row = _detect_best_row(matrix, "name", prefer_bottom=False)
     quantity_row = (
         _detect_best_row(matrix, "quantity", min_row=name_row, prefer_bottom=False)
@@ -1136,6 +1138,18 @@ def read_dc_eltek_offer_items(
     Model/Quantity/Total per unit/TOTAL/VAT и затем проходит все колонки слева направо.
     Валюта должна быть найдена в ценовом блоке или явно выбрана пользователем.
     """
+    path = Path(calc_path).absolute()
+    stamp = path.stat()
+    return deepcopy(_read_offer_items(path, sheet_name, currency_override, stamp.st_mtime_ns, stamp.st_size))
+
+
+def clear_offer_cache() -> None:
+    _read_offer_items.cache_clear()
+
+
+@lru_cache(maxsize=2)
+def _read_offer_items(calc_path: Path, sheet_name: str, currency_override: str | None,
+                      mtime_ns: int, size: int) -> dict[str, Any]:
     common = parse_calculation(calc_path, sheet_name=sheet_name)
     if not common.items:
         details = "; ".join(common.warnings) or "позиции не найдены"
@@ -1144,8 +1158,11 @@ def read_dc_eltek_offer_items(
     # Общий парсер — единственный источник позиций, валюты, НДС и итогов.
     # Ниже остаётся преобразование результата для Word-шаблона Eltek и чтение
     # дополнительных условий, которых в общем контракте пока нет.
-    matrix, _formats, _max_row, _max_col = _read_sheet_matrix_with_formats(calc_path, sheet_name)
-    layout = detect_offer_layout(calc_path, sheet_name)
+    matrix, max_row, _ = _read_sheet_matrix(calc_path, sheet_name)
+    stamp = calc_path.stat()
+    if (stamp.st_mtime_ns, stamp.st_size) != (mtime_ns, size):
+        raise ValueError("Excel изменился во время чтения. Обновите данные расчёта.")
+    layout = _detect_offer_layout(matrix, max_row)
     common_vat_percent = float(common.vat_percent or 0.0)
     detected_currency = str(common.currency or "")
     currency = (currency_override or detected_currency or "").upper().strip()
@@ -1184,6 +1201,7 @@ def read_dc_eltek_offer_items(
         )
 
     summary = summarize_items(items, currency=currency)
+    summary["exchange_rate"] = common.exchange_rate
     summary["detected_currency"] = detected_currency
     summary["currency_source"] = "manual" if currency_override else ("auto" if detected_currency else "missing")
     meta = detect_additional_terms(matrix, layout, items, currency)
@@ -1315,14 +1333,10 @@ def build_total_price_block(summary: dict[str, Any]) -> str:
 
 
 def build_currency_terms(summary: dict[str, Any]) -> str:
-    currency = str(summary.get("currency") or "").upper()
-    if currency == "KZT":
-        return "Стоимость указана в тенге."
-    if currency == "EUR":
-        return "Взаиморасчет осуществляется в тенге по курсу АО Банк ЦентрКредит на день оплаты."
-    if currency == "USD":
-        return "Взаиморасчет осуществляется в тенге по курсу банка на день оплаты."
-    return "Стоимость указана в валюте коммерческого предложения."
+    return shared_build_currency_terms(
+        str(summary.get("currency") or ""), summary.get("exchange_rate"),
+        str(summary.get("source_currency") or ""),
+    )
 
 
 def build_offer_items(parsed: dict[str, Any]) -> list[dict[str, Any]]:

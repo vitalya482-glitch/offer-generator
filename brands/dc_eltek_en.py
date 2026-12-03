@@ -21,6 +21,7 @@ except Exception:  # pragma: no cover
     num2words = None  # type: ignore
 
 from brands import dc_eltek as base
+from core.offer_document import build_currency_terms
 
 
 MONTHS_EN = {
@@ -173,14 +174,10 @@ def _total_price_block(summary: dict[str, Any]) -> str:
 
 
 def _currency_terms(summary: dict[str, Any]) -> str:
-    currency = str(summary.get("currency") or "").upper()
-    if currency == "KZT":
-        return "Prices are stated in tenge."
-    if currency == "EUR":
-        return "Payment shall be made in tenge at the Bank CenterCredit exchange rate on the payment date."
-    if currency == "USD":
-        return "Payment shall be made in tenge at the bank exchange rate on the payment date."
-    return "Prices are stated in the currency of this commercial offer."
+    return build_currency_terms(
+        str(summary.get("currency") or ""), summary.get("exchange_rate"),
+        str(summary.get("source_currency") or ""), language="en",
+    )
 
 
 def _status_from_total(total: float, included: str, not_included: str, currency: str) -> str:

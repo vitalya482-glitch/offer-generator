@@ -82,16 +82,15 @@ def replace_in_paragraph(paragraph, replacements: dict[str, Any]) -> None:
     whole paragraph in the first run. That old approach made several tags in
     one line inherit the formatting of the line start.
     """
-    if not paragraph.runs:
-        return
-
     # Repeat because replacing one tag changes run lengths and positions.
+    full_text = _paragraph_full_text(paragraph)
     changed = True
     while changed:
         changed = False
         for key, value in replacements.items():
-            if key and key in _paragraph_full_text(paragraph):
-                changed = _replace_tag_across_runs(paragraph, key, value) or changed
+            if key and key in full_text and _replace_tag_across_runs(paragraph, key, value):
+                changed = True
+                full_text = _paragraph_full_text(paragraph)
 
 
 def replace_tags(doc: Document, replacements: dict[str, Any]) -> None:
@@ -669,6 +668,8 @@ def render_docx(
     options: list[dict[str, Any]] | None = None,
     technical_specs: list[dict[str, Any]] | None = None,
     stulz_spec_blocks: list[dict[str, Any]] | None = None,
+    spec_blocks: list[dict[str, Any]] | None = None,
+    *, exact_name: bool = False,
 ) -> Path:
     template_path = Path(template_path)
     output_path = Path(output_path)
@@ -683,14 +684,22 @@ def render_docx(
 
     replace_tags(doc, replacements)
     used_template_blocks = False
-    if stulz_spec_blocks:
-        used_template_blocks = insert_stulz_specification_blocks(doc, stulz_spec_blocks)
+    active_spec_blocks = spec_blocks if spec_blocks is not None else stulz_spec_blocks
+    if active_spec_blocks:
+        used_template_blocks = insert_stulz_specification_blocks(doc, active_spec_blocks)
     if not used_template_blocks:
         insert_options_table(doc, options or [])
         insert_technical_specs_table(doc, technical_specs or [])
     remove_empty_service_tags(doc)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path = get_unique_output_path(output_path)
-    doc.save(output_path)
-    return output_path
+    from core.output_files import staged_output
+    while True:
+        destination = output_path if exact_name else get_unique_output_path(output_path)
+        try:
+            with staged_output(destination) as temporary:
+                doc.save(temporary)
+            return destination
+        except FileExistsError:
+            if exact_name:
+                raise

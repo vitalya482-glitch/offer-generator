@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 import copy
@@ -47,9 +48,9 @@ class CachedSheet:
     cheap full-text indexes.
     """
 
-    def __init__(self, ws) -> None:
+    def __init__(self, ws, *, max_row: int | None = None) -> None:
         self.title = ws.title
-        self._values = [tuple(row) for row in ws.iter_rows(values_only=True)]
+        self._values = [tuple(row) for row in ws.iter_rows(max_row=max_row, values_only=True)]
         self.max_row = len(self._values)
         self.max_column = max((len(row) for row in self._values), default=0)
         self._norm_cells: list[tuple[int, int, str]] | None = None
@@ -93,9 +94,24 @@ def _file_signature(path: Path) -> tuple[str, int, int]:
     return str(path.resolve()), stat.st_mtime_ns, stat.st_size
 
 
+def read_cached_sheet(path: Path, sheet_name: str | None) -> CachedSheet:
+    return _read_sheet_values(_file_signature(path), sheet_name)
+
+
+@lru_cache(maxsize=2)
+def _read_sheet_values(signature: tuple[str, int, int], sheet_name: str | None) -> CachedSheet:
+    workbook = load_workbook(signature[0], read_only=True, data_only=True, keep_links=False)
+    try:
+        name = sheet_name if sheet_name in workbook.sheetnames else workbook.sheetnames[0]
+        return CachedSheet(workbook[name])
+    finally:
+        workbook.close()
+
+
 def clear_excel_cache() -> None:
     _PARSE_CACHE.clear()
     _SHEETS_CACHE.clear()
+    _read_sheet_values.cache_clear()
 
 
 def _text(value: Any) -> str:
@@ -585,6 +601,9 @@ def parse_stulz_calc(xlsx_path: Path, sheet_name: Optional[str] = None) -> CalcD
         details = "; ".join(common.warnings) or "позиции не найдены"
         raise ValueError(f"Не удалось прочитать Excel: {details}")
 
+    for item in common.items:
+        if item.total_price is None and item.unit_price is None:
+            raise ValueError(f"Для «{item.name}» нет сохранённой цены. Пересчитайте и сохраните книгу в Excel.")
     result = CalcData(
         sheet_name=common.sheet_name,
         version=common.version,
@@ -605,6 +624,8 @@ def parse_stulz_calc(xlsx_path: Path, sheet_name: Optional[str] = None) -> CalcD
         options=list(common.options),
         installation_included=bool(common.installation.included),
     )
+    if len(_PARSE_CACHE) >= 32:
+        _PARSE_CACHE.pop(next(iter(_PARSE_CACHE)))
     _PARSE_CACHE[cache_key] = copy.deepcopy(result)
     return result
 
@@ -614,7 +635,7 @@ def list_sheets(xlsx_path: Path) -> list[str]:
     signature = _file_signature(path)
     if signature in _SHEETS_CACHE:
         return list(_SHEETS_CACHE[signature])
-    wb = load_workbook(path, read_only=True, data_only=True)
+    wb = load_workbook(path, read_only=True, data_only=True, keep_links=False)
     try:
         sheets = [
             worksheet.title

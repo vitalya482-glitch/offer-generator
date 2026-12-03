@@ -4,6 +4,8 @@ import argparse
 import datetime as dt
 import json
 import os
+import tempfile
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -54,6 +56,54 @@ def copy_tree_if_exists(relative_path: str, target: Path) -> None:
         shutil.copytree(source, target, ignore=ignore_patterns)
 
 
+def seed_config(dist_dir: Path) -> None:
+    target = dist_dir / APP_CONFIG_DIR
+    target.mkdir(exist_ok=True)
+    for source in (ROOT_DIR / APP_CONFIG_DIR).iterdir():
+        if not source.is_file() or source.name == "stulz_missing_options.json":
+            continue
+        destination = target / source.name
+        if source.suffix == ".json" and destination.exists():
+            continue
+        shutil.copy2(source, destination)
+
+
+def install_local_portable(stage: Path) -> None:
+    root = ROOT_DIR.resolve()
+    live = root / "dist" / "SAM-Offer-Generator"
+    backups = root / "build" / "portable-backups"
+    expected = root / "build" / "portable-stage" / live.name
+    if stage.resolve() != expected or live.resolve() != live or backups.resolve() != backups:
+        raise ValueError("Некорректный каталог локальной сборки.")
+    if not (stage / "SAM-Offer-Generator.exe").is_file():
+        raise FileNotFoundError("В подготовленной сборке отсутствует EXE.")
+    live.parent.mkdir(exist_ok=True)
+    backup = None
+    if live.exists():
+        # The distributable ZIP has already been made from factory settings.
+        for directory in ("config", "templates", "prices"):
+            old = live / directory
+            for source in old.rglob("*"):
+                if not source.is_file() or not source.resolve().is_relative_to(live):
+                    continue
+                destination = stage / source.relative_to(live)
+                preserve = directory == "config" and source.suffix.lower() == ".json"
+                if preserve or (not destination.exists() and directory != "config"):
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, destination)
+        backups.mkdir(parents=True, exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix="previous-", dir=backups)) / live.name
+        os.rename(live, backup)
+    try:
+        os.rename(stage, live)
+    except OSError:
+        if backup is not None:
+            os.rename(backup, live)
+        raise
+    if backup is not None:
+        print(f"Previous portable installation: {backup}")
+
+
 def write_release_readme(dist_dir: Path) -> None:
     app_dirs = ", ".join((APP_CONFIG_DIR,) + APP_SOURCE_MODULE_DIRS + APP_OPTIONAL_ROOT_DIRS)
     text = f"""SAM Offer Generator - portable Windows release
@@ -66,6 +116,7 @@ Run / first install:
 
 Folder layout:
   SAM-Offer-Generator.exe  - launcher
+  CalcMaker.exe            - C++ calculation engine used by STULZ and Riello
   _internal/               - stable PyInstaller runtime and third-party dependencies
   brands/                  - editable brand logic, updated by the small app module
   core/                    - editable common application logic
@@ -120,7 +171,11 @@ def write_release_info(dist_dir: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Add editable files and source modules to a PyInstaller one-dir build.")
     parser.add_argument("--dist", type=Path, default=DEFAULT_DIST_DIR)
+    parser.add_argument("--install-local", action="store_true")
     args = parser.parse_args()
+    if args.install_local:
+        install_local_portable(args.dist)
+        return 0
 
     validate_update_layout_policy()
     dist_dir = args.dist.resolve()
@@ -130,7 +185,14 @@ def main() -> int:
     for relative_path in APP_ROOT_FILES:
         copy_file_if_exists(relative_path, dist_dir)
 
-    copy_tree_if_exists(APP_CONFIG_DIR, dist_dir / APP_CONFIG_DIR)
+    cpp_calc_maker = ROOT_DIR / "build" / "cpp-calc-maker" / "bin" / "CalcMaker.exe"
+    if not cpp_calc_maker.is_file():
+        raise SystemExit(
+            "C++ CalcMaker was not built. Run scripts/build-cpp-calcmaker.ps1 first."
+        )
+    shutil.copy2(cpp_calc_maker, dist_dir / "CalcMaker.exe")
+
+    seed_config(dist_dir)
 
     for source_dir in APP_SOURCE_MODULE_DIRS:
         copy_tree_if_exists(source_dir, dist_dir / source_dir)

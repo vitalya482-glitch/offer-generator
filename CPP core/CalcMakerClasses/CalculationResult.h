@@ -1,13 +1,27 @@
 #ifndef SAM_OFFER_GENERATOR_CALCULATION_RESULT_H
 #define SAM_OFFER_GENERATOR_CALCULATION_RESULT_H
 
+#include "Position.h"
+
 #include <string>
 #include <vector>
+
+// Результат расчёта одной позиции для последующего заполнения шаблона.
+struct PositionCalculation {
+    // Исходные данные позиции.
+    Position position;
+
+    // Рассчитанная сумма позиции до дополнительных расходов и наценки.
+    double total = 0.0;
+};
 
 // Итог работы расчётного ядра.
 struct CalculationResult {
     // Валюта результата.
     std::string currency;
+
+    // Рассчитанные значения выбранных позиций в исходном порядке.
+    std::vector<PositionCalculation> positions;
 
     // Себестоимость товарных позиций.
     double positionsTotal = 0.0;

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -46,6 +47,13 @@ WEIRD_ROW_RE = re.compile(
 
 
 def extract_pdf_text(path: str | Path) -> str:
+    pdf = Path(path).absolute()
+    info = pdf.stat()
+    return _read_pdf_text(pdf, info.st_mtime_ns, info.st_size)
+
+
+@lru_cache(maxsize=64)
+def _read_pdf_text(path: Path, mtime_ns: int, size: int) -> str:
     reader = PdfReader(str(path))
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
@@ -287,7 +295,11 @@ def _fmt_model_from_code_row(text: str) -> str:
 
     equipment_code_re = r"(?:\d{6,8}|[A-Z]\d{4,8})"
     money_re = r"\d[\d\s\u00a0]*[\.,]\d{2}\s*(?:EUR|USD|KZT)"
-    model_re = r"[A-Z]{2,6}\s*\d{2,4}(?:\s*(?:[A-Z]{1,3}|\d{1,2}))?"
+    # STULZ model families include both numeric variants (ASU 1152 A) and
+    # letter-prefixed numeric variants (SXL A0 0). In newer PDFs the article
+    # code is joined directly to the final model token, so allow both shapes
+    # while keeping the article code outside the captured model.
+    model_re = r"[A-Z]{2,6}\s*(?:[A-Z]\s*)?\d{1,4}(?:\s*(?:[A-Z]{1,3}|\d{1,2}))?"
 
     patterns = (
         # Code first: A02567 SXL 60 0 ... / 1401862 ASD 211 A ...

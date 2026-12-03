@@ -57,6 +57,7 @@ class ProjectFolderSelector(QObject):
         self.settings = settings
         self.settings_key = settings_key
         self.available_brands = tuple(available_brands)
+        self._scan_token = None
         self._updating_display = False
         self._path = str(initial_path or "").strip()
 
@@ -92,6 +93,7 @@ class ProjectFolderSelector(QObject):
         )
 
     def set_project_path(self, path: str) -> None:
+        self._scan_token = None
         self._path = str(path or "").strip()
         self._updating_display = True
         try:
@@ -131,6 +133,8 @@ class ProjectFolderSelector(QObject):
         if not path:
             raise ValueError("Папка проекта не выбрана")
 
+        token = self._scan_token = object()
+
         def scan_snapshot() -> dict[str, list[Path]]:
             if force:
                 clear_scan_cache()
@@ -138,7 +142,8 @@ class ProjectFolderSelector(QObject):
 
         def deliver(result: dict[str, list[Path]]) -> None:
             try:
-                consumer(result)
+                if token is self._scan_token and path == self.project_path_text():
+                    consumer(result)
             finally:
                 for paths in result.values():
                     paths.clear()
@@ -149,6 +154,7 @@ class ProjectFolderSelector(QObject):
     def _on_text_changed(self, text: str) -> None:
         if self._updating_display:
             return
+        self._scan_token = None
         self._path = str(text or "").strip()
         self.path_edit.setToolTip(self._path)
         self.settings.setValue(self.settings_key, self._path)

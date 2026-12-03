@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping
 
+from core.output_files import staged_output
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.utils import get_column_letter
@@ -25,6 +26,7 @@ class StulzCalcWriter:
         exchange_rate: str | float,
         vat_percent: str | float,
         margin_percent: str | float,
+        overwrite: bool = True,
     ) -> Path:
         template = Path(template_path)
         destination = Path(output_path)
@@ -73,7 +75,8 @@ class StulzCalcWriter:
                 workbook.calculation.forceFullCalc = True
             except AttributeError:
                 pass
-            workbook.save(destination)
+            with staged_output(destination, overwrite=overwrite) as temporary:
+                workbook.save(temporary)
         finally:
             workbook.close()
         return destination

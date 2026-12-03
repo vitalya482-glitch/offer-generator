@@ -7,7 +7,7 @@ from typing import Any
 import brands.stulz as _base
 import brands.stulz_compressor_runtime as _previous
 import brands.stulz_runtime as _physical_runtime
-from core.docx_renderer import render_docx
+from core.offer_document import create_commercial_offer as _CREATE_COMMERCIAL_OFFER
 
 
 # Preserve every mature STULZ feature accumulated in the previous runtime:
@@ -54,22 +54,24 @@ def _filter_calc(context: Any, calc: Any) -> Any:
             continue
         item = copy.copy(source_item)
         # Commercial-offer numbering must remain contiguous after exclusions.
+        item.source_index = source_index
         item.no = len(items) + 1
         items.append(item)
     filtered.items = items
     return filtered
 
 
-def load_calc(context):
+def load_calc(context, *, source_calc=None):
     """Public STULZ loader respects Calc-position switches from the GUI."""
 
-    return _filter_calc(context, _FULL_LOAD_CALC(context))
+    return _filter_calc(context, source_calc if source_calc is not None else _FULL_LOAD_CALC(context))
 
 
-def preview(context) -> str:
+def preview(context, *, calc=None) -> str:
     """Preview only rows currently enabled for the commercial offer."""
 
-    calc = load_calc(context)
+    if calc is None:
+        calc = load_calc(context)
     spec_blocks, spec_warnings = _BUILD_SPECIFICATION_BLOCKS(context, calc)
     offer_items = _BUILD_OFFER_ITEMS(context, calc, spec_blocks)
 
@@ -125,27 +127,24 @@ def preview(context) -> str:
     return "\n".join(lines)
 
 
-def make_offer(context) -> Path:
+def make_offer(context, *, calc=None) -> Path:
     """Generate Word using only Calc rows enabled by the user."""
 
-    calc = load_calc(context)
+    if calc is None:
+        calc = load_calc(context)
     if not calc.items:
         raise ValueError("Выберите хотя бы одну позицию Calc для включения в коммерческое предложение.")
 
     spec_blocks, _warnings = _BUILD_SPECIFICATION_BLOCKS(context, calc)
-    offer_version = _FIND_NEXT_OFFER_VERSION(context.output_dir, context.client_name, calc.sheet_name)
-    replacements = _BUILD_REPLACEMENTS(context, calc, offer_version=offer_version)
     items = _BUILD_OFFER_ITEMS(context, calc, spec_blocks)
-
-    filename = _BUILD_OFFER_FILENAME(context.client_name, offer_version)
-    output_path = context.output_dir / filename
-
-    return render_docx(
+    return _CREATE_COMMERCIAL_OFFER(
         template_path=context.template_path,
-        output_path=output_path,
-        replacements=replacements,
+        output_dir=context.output_dir,
+        client_name=context.client_name,
+        sheet_name=calc.sheet_name,
+        replacements_for_version=lambda version: _BUILD_REPLACEMENTS(context, calc, offer_version=version),
         items=items,
-        stulz_spec_blocks=spec_blocks,
+        spec_blocks=spec_blocks,
     )
 
 

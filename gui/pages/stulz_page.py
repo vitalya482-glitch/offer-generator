@@ -4,7 +4,10 @@ from datetime import datetime
 from pathlib import Path
 import re
 
-from PySide6.QtCore import Qt, QUrl
+from gui.word_template_combo import load_word_templates
+from gui.offer_button import OfferButton
+
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -30,12 +33,15 @@ from brands.registry import get_brand_module
 from core.excel_reader import list_sheets
 from core.manager_profile import find_manager_in_project
 from core.models import OfferContext
+from core.project_scanner import scan_project_files
 from core.runtime_paths import resource_path
 from gui.project_folder_selector import ProjectFolderSelector
 from gui.path_helpers import (
     infer_output_dir,
     infer_specifications_dir,
 )
+
+STULZ_RUNTIME = get_brand_module("Stulz")
 
 STULZ_DESCRIPTION_OPTION_DEFAULTS: dict[str, bool] = {
     "stulz_unit": True,
@@ -70,9 +76,11 @@ class StulzPage(QWidget):
 
     brand_name = "Stulz"
 
-    def __init__(self, owner) -> None:
+    def __init__(self, owner, *, calc_only: bool = False) -> None:
+        STULZ_RUNTIME.install_page_methods(StulzPage)
         super().__init__(owner)
         self.owner = owner
+        self.calc_only = calc_only
         self.settings = owner.settings
         self._updating_path_display = False
         self._updating_spec_models = False
@@ -94,6 +102,7 @@ class StulzPage(QWidget):
         self.project_edit = self.project_selector.path_edit
         self.project_selector.projectSelected.connect(self._on_project_folder_selected)
         offer_project_dir = self._saved("stulz/offer_project_dir", self.project_dir_path)
+        self._offer_fields_project = offer_project_dir
         self.offer_project_selector = ProjectFolderSelector(
             owner,
             self.settings,
@@ -111,7 +120,6 @@ class StulzPage(QWidget):
         self.calc_combo = QComboBox()
         self.calc_combo.setEditable(True)
         self.template_combo = QComboBox()
-        self.template_combo.setEditable(True)
         self.sheet_combo = QComboBox()
         self.sheet_combo.setEditable(True)
         self.spec_edit = QLineEdit(self._display_dir(self.spec_dir_path))
@@ -123,13 +131,14 @@ class StulzPage(QWidget):
         # видел все обязательные поля до запуска формирования расчёта.
         saved_calc_template = self._saved("calc_template_path", "").strip()
         default_calc_template = resource_path(Path("templates") / "calc exel" / "Calc_14-08-26 Stulz.xlsx")
-        if not saved_calc_template or not Path(saved_calc_template).exists():
-            saved_calc_template = str(default_calc_template) if default_calc_template.exists() else ""
+        if not saved_calc_template:
+            saved_calc_template = str(default_calc_template)
         self.calc_template_edit = QLineEdit(saved_calc_template)
         self.calc_template_edit.setReadOnly(True)
         self.calc_template_edit.setToolTip(self.calc_template_edit.text().strip())
         self.calc_template_sheet_combo = QComboBox()
-        self.calc_template_sheet_combo.addItem("Сначала выберите шаблон Calc", "")
+        saved_template_sheet = self._saved("calc_template_sheet", "")
+        self.calc_template_sheet_combo.addItem(saved_template_sheet or "Выберите лист шаблона", saved_template_sheet)
         self.calc_output_edit = QLineEdit(self._saved("calc_output_path", ""))
         self.calc_output_edit.setToolTip(self.calc_output_edit.text().strip())
 
@@ -168,7 +177,6 @@ class StulzPage(QWidget):
         self.status_label = QLabel("Выберите папку проекта")
 
         self._load_saved_combo_paths()
-        self.load_calc_template_sheets(refresh=False)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -176,9 +184,9 @@ class StulzPage(QWidget):
 
         header = QHBoxLayout()
         h_text = QVBoxLayout()
-        page_title = QLabel("Stulz: новое коммерческое предложение")
+        page_title = QLabel("Stulz: сборка Calc" if calc_only else "Stulz: новое коммерческое предложение")
         page_title.setObjectName("PageTitle")
-        page_subtitle = QLabel("Выберите папку проекта. Страница Stulz сама найдет Excel, Word и PDF-спецификации внутри папки.")
+        page_subtitle = QLabel("Подбор позиций и PDF-спецификаций для нового расчёта." if calc_only else "Выберите папку проекта. Страница Stulz сама найдет Excel, Word и PDF-спецификации внутри папки.")
         page_subtitle.setObjectName("PageSubtitle")
         h_text.addWidget(page_title)
         h_text.addWidget(page_subtitle)
@@ -195,8 +203,10 @@ class StulzPage(QWidget):
         self.tabs.addTab(self.calc_stage, "1. Собрать расчёт")
         self.tabs.addTab(self.offer_stage, "2. Собрать КП")
         self.tabs.addTab(self.positions_stage, "3. Позиции и цены")
-        self.tabs.currentChanged.connect(self._on_stage_changed)
-        saved_stage = str(self.settings.value("stulz/workspace_tab", "0") or "0")
+        saved_stage = "0" if calc_only else str(self.settings.value("stulz/workspace_tab", "0") or "0")
+        if calc_only:
+            self.tabs.setTabVisible(1, False)
+            self.tabs.setTabVisible(2, False)
         try:
             self.tabs.setCurrentIndex(max(0, min(2, int(saved_stage))))
         except Exception:
@@ -297,7 +307,7 @@ class StulzPage(QWidget):
         owner._add_row(offer_grid, 0, "Excel Calc", self.offer_calc_combo, "Обновить", self.refresh_offer_project_files)
         owner._add_row(offer_grid, 1, "Лист Excel", self.offer_sheet_combo, "Листы", self.load_offer_sheets)
         owner._add_row(offer_grid, 2, "Клиент", self.client_edit, None, None)
-        owner._add_row(offer_grid, 3, "Word-шаблон", self.template_combo, "Выбрать", self.browse_template_file)
+        owner._add_row(offer_grid, 3, "Word-шаблон", self.template_combo, None, None)
         owner._add_row(offer_grid, 4, "Папка результата", self.output_edit, "Выбрать", self.browse_output_dir)
         offer_layout.addWidget(offer_files_card)
 
@@ -306,7 +316,7 @@ class StulzPage(QWidget):
         offer_title.setObjectName("SectionTitle")
         offer_header.addWidget(offer_title)
         offer_header.addStretch(1)
-        self.generate_btn = QPushButton("Сформировать КП")
+        self.generate_btn = OfferButton("Сформировать КП")
         self.generate_btn.setObjectName("PrimaryButton")
         self.generate_btn.clicked.connect(self.generate)
         offer_header.addWidget(self.generate_btn)
@@ -412,25 +422,52 @@ class StulzPage(QWidget):
         positions_layout.addWidget(spec_card, stretch=1)
         positions_layout.addStretch(1)
 
-        self._ensure_runtime_layers_loaded()
+        from core.stulz_spec_catalog import _install_data_refresh_controls
+
+        self._offer_spec_dir = ""
+        self._offer_scan_pending = False
+        self._offer_sheets_pending = False
+        self._offer_scan_error = False
+        self._requests = {}
+        self._loaded_stages = set()
+        self._preview_revision = 0
+        self._reviewed_calc = None
+        self._preview_busy = False
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(150)
+        self._preview_timer.timeout.connect(self._start_preview)
+        _install_data_refresh_controls(self)
+        self._ensure_spec_summary_widget()
+        self._ensure_calc_mapping_layout()
+        self._ensure_manual_spec_controls()
+        self._ensure_description_options_controls()
+        self._ensure_calc_position_controls()
+        self._ensure_currency_control()
+        self._ensure_offer_controls()
+        self._ensure_full_content_layout()
         self._connect_changes()
-        self._update_calc_open_buttons()
-        self.load_sheets(refresh=False)
-        self.scan_project(force=False)
-        if self.offer_project_path_text() and Path(self.offer_project_path_text()).is_dir():
-            self.refresh_offer_project_files()
-        self.refresh_calc_models_table()
-        self.refresh_preview()
-        self.settings.setValue("stulz/offer_project_dir", self.offer_project_path_text())
+        self.tabs.currentChanged.connect(self._on_stage_changed)
+        self._on_stage_changed(self.tabs.currentIndex())
 
     def _on_stage_changed(self, index: int) -> None:
-        """Сохраняет выбранную подвкладку и обновляет связанные данные."""
         self.settings.setValue("stulz/workspace_tab", index)
-        self.settings.sync()
-        if index == 1 and hasattr(self, "preview"):
-            self.refresh_preview()
-        if index == 0 and hasattr(self, "calc_models_table"):
-            self.refresh_calc_models_table()
+        stage = "calc" if index == 0 else "offer"
+        if stage in self._loaded_stages:
+            return
+        self._loaded_stages.add(stage)
+        if stage == "calc":
+            self._update_calc_open_buttons()
+            self.load_calc_template_sheets(refresh=False)
+            if self.project_path_text():
+                self.scan_project()
+            else:
+                self.load_sheets(refresh=False)
+                self.refresh_calc_models_table()
+        elif self.offer_project_path_text():
+            self.refresh_offer_project_files()
+        else:
+            self.load_offer_sheets()
 
     # ------------------------- settings/path helpers -------------------------
     def _saved(self, key: str, default: str) -> str:
@@ -481,32 +518,98 @@ class StulzPage(QWidget):
         if path:
             self.refresh_offer_project_files()
 
+    def _load_latest(self, key, task, apply, on_error):
+        """Only the latest request for a given control may update it."""
+        token = object()
+        self._requests[key] = token
+        self.owner.run_background(
+            task,
+            lambda result: apply(result) if self._requests.get(key) is token else None,
+            lambda error: on_error(error) if self._requests.get(key) is token else None,
+        )
+
+    def _scan_files(self, path, key, force, apply, on_error):
+        saved_spec = self.spec_path_text() if key == "calc_scan" else ""
+
+        def read():
+            directory = Path(path)
+            if not directory.is_dir():
+                raise FileNotFoundError(f"Папка проекта недоступна: {path}")
+            found = scan_project_files(directory, use_cache=not force)
+            output = infer_output_dir(path)
+            specs = infer_specifications_dir(path, found["pdf_dirs"])
+            if saved_spec:
+                from core.stulz_spec_catalog import restored_spec_dir
+                specs = restored_spec_dir(saved_spec, specs)
+            return found, output, specs
+        self._load_latest(key, read, lambda result: apply(*result), on_error)
+
+    def _offer_path_edited(self, path):
+        self._requests.pop("offer_scan", None)
+        self._requests.pop("offer_sheets", None)
+        self._preview_revision += 1
+        self._preview_timer.stop()
+        self._offer_scan_pending = True
+        self._offer_sheets_pending = False
+        self.generate_btn.setEnabled(False)
+
     def refresh_offer_project_files(self) -> None:
         path = self.offer_project_path_text().strip()
-        if not path or not Path(path).is_dir():
+        self._offer_spec_dir = ""
+        self._offer_scan_error = not path
+        self._offer_scan_pending = bool(path)
+        self._offer_sheets_pending = False
+        self._requests.pop("offer_sheets", None)
+        self.refresh_preview()
+        if not path:
+            self._requests.pop("offer_scan", None)
             self.status_label.setText("Выберите папку проекта для КП.")
             return
         self.status_label.setText("Сканирую файлы проекта для КП…")
-        self.offer_project_selector.scan_async(self._apply_offer_project_scan)
+
+        def failed(error):
+            self._offer_scan_pending = False
+            self._offer_scan_error = True
+            self.status_label.setText(str(error))
+            self.preview.setPlainText(str(error))
+            self.generate_btn.setEnabled(False)
+
+        self._scan_files(path, "offer_scan", True, self._apply_offer_project_scan, failed)
+
+    def _load_workbook_sheets(self, offer, refresh=True):
+        files = self.offer_calc_combo if offer else self.calc_combo
+        combo = self.offer_sheet_combo if offer else self.sheet_combo
+        key = "offer_sheets" if offer else "calc_sheets"
+        saved_key = "stulz/offer_sheet_name" if offer else "sheet_name"
+        path = self._path_from_combo(files).strip()
+        if offer:
+            self._offer_sheets_pending = True
+            self.refresh_preview()
+
+        def show(sheets, error=None):
+            current = combo.currentText().strip() or self._saved(saved_key, "")
+            with QSignalBlocker(combo):
+                combo.clear()
+                combo.addItems(sheets)
+                if current in sheets:
+                    combo.setCurrentText(current)
+            if error:
+                self.status_label.setText(f"Не удалось прочитать листы: {error}")
+            if offer:
+                self._offer_sheets_pending = False
+                self.settings.setValue(saved_key, combo.currentText())
+            if refresh or offer:
+                self.refresh_preview()
+
+        self._load_latest(key, lambda: list_sheets(Path(path)) if path else [], show,
+                          lambda exc: show([], exc))
 
     def load_offer_sheets(self) -> None:
-        current = self.offer_sheet_combo.currentText().strip() or self._saved("stulz/offer_sheet_name", "")
-        self.offer_sheet_combo.blockSignals(True)
-        self.offer_sheet_combo.clear()
-        calc_path = self._path_from_combo(self.offer_calc_combo).strip()
-        try:
-            if calc_path and Path(calc_path).exists():
-                sheets = list_sheets(Path(calc_path))
-                self.offer_sheet_combo.addItems(sheets)
-                if current and current in sheets:
-                    self.offer_sheet_combo.setCurrentText(current)
-        except Exception as exc:
-            self.offer_sheet_combo.addItem(f"Не удалось прочитать листы: {exc}")
-        finally:
-            self.offer_sheet_combo.blockSignals(False)
+        self._load_workbook_sheets(True)
 
-    def _apply_offer_project_scan(self, found: dict[str, list[Path]]) -> None:
-        project_info = self.offer_project_selector.project_info(found.get("pdf_dirs", []))
+    def _apply_offer_project_scan(self, found, output_dir, spec_dir) -> None:
+        self._offer_scan_pending = False
+        self._offer_spec_dir = spec_dir
         current_calc = self._path_from_combo(self.offer_calc_combo)
         self.offer_calc_combo.blockSignals(True)
         self.offer_calc_combo.clear()
@@ -519,27 +622,15 @@ class StulzPage(QWidget):
             self.offer_calc_combo.setCurrentIndex(calc_index)
         self.offer_calc_combo.blockSignals(False)
 
-        current_template = self._path_from_combo(self.template_combo)
-        self.template_combo.blockSignals(True)
-        self.template_combo.clear()
-        for path in found.get("word", []):
-            self.owner._add_path_item(self.template_combo, str(path), is_file=True)
-        template_index = self.owner._find_combo_path(self.template_combo, current_template) if current_template else -1
-        if template_index < 0 and current_template and Path(current_template).exists():
-            self.owner._add_path_item(self.template_combo, current_template, is_file=True)
-            template_index = self.template_combo.count() - 1
-        if template_index < 0 and self.template_combo.count():
-            template_index = 0
-        if template_index >= 0:
-            self.template_combo.setCurrentIndex(template_index)
-        self.template_combo.blockSignals(False)
-
+        project = self.offer_project_path_text()
+        changed = project != self._offer_fields_project
+        self._offer_fields_project = project
         client = self.offer_project_selector.client_name()
-        if client:
+        if changed or self.client_edit.text().strip() in ("", "ТОО Example"):
             self.client_edit.setText(client)
-        if project_info.output_dir:
-            self.output_dir_path = project_info.output_dir
-            self._set_line_path(self.output_edit, project_info.output_dir, is_file=False)
+        if output_dir and (changed or not self.output_path_text()):
+            self.output_dir_path = output_dir
+            self._set_line_path(self.output_edit, output_dir, is_file=False)
         self.load_offer_sheets()
         self.status_label.setText(
             f"Файлы проекта для КП: Excel — {len(found.get('excel', []))}, "
@@ -560,10 +651,7 @@ class StulzPage(QWidget):
             self.owner._add_path_item(self.calc_combo, saved_calc, is_file=True)
             self.calc_combo.setCurrentIndex(0)
 
-        saved_template = self._saved("template_path", "")
-        if saved_template:
-            self.owner._add_path_item(self.template_combo, saved_template, is_file=True)
-            self.template_combo.setCurrentIndex(0)
+        load_word_templates(self.template_combo, "Stulz", self._saved("template_path", ""))
 
         saved_sheet = self._saved("sheet_name", "")
         if saved_sheet:
@@ -594,12 +682,9 @@ class StulzPage(QWidget):
     def _connect_changes(self) -> None:
         self.project_selector.pathEdited.connect(self.on_project_dir_changed)
         self.project_selector.pathEdited.connect(lambda _path: self.remember_values())
-        self.offer_project_selector.pathEdited.connect(
-            lambda path: self.settings.setValue("stulz/offer_project_dir", path)
-        )
+        self.offer_project_selector.pathEdited.connect(self._offer_path_edited)
         self.offer_project_selector.path_edit.editingFinished.connect(self.refresh_offer_project_files)
         self.offer_calc_combo.currentTextChanged.connect(self.load_offer_sheets)
-        self.offer_calc_combo.currentTextChanged.connect(self.refresh_preview)
         self.offer_sheet_combo.currentTextChanged.connect(self.refresh_preview)
         self.client_edit.textChanged.connect(self.refresh_preview)
         self.calc_combo.currentTextChanged.connect(lambda _text: self.load_sheets())
@@ -638,24 +723,6 @@ class StulzPage(QWidget):
         ):
             widget_signal.connect(lambda *_: self.remember_values())
 
-    def _ensure_runtime_layers_loaded(self):
-        if getattr(self, "_stulz_runtime_layers_loaded", False):
-            return getattr(self, "_stulz_runtime_module", None)
-        if getattr(self, "_stulz_runtime_layers_loading", False):
-            return getattr(self, "_stulz_runtime_module", None)
-
-        self._stulz_runtime_layers_loading = True
-        try:
-            module = get_brand_module(self.brand_name)
-        except Exception:
-            return None
-        finally:
-            self._stulz_runtime_layers_loading = False
-
-        self._stulz_runtime_module = module
-        self._stulz_runtime_layers_loaded = True
-        return module
-
     # ------------------------- description/spec options -------------------------
     def _load_description_options(self) -> dict[str, bool]:
         options = dict(STULZ_DESCRIPTION_OPTION_DEFAULTS)
@@ -679,10 +746,11 @@ class StulzPage(QWidget):
 
     # ------------------------- browse/scan -------------------------
     def on_project_dir_changed(self) -> None:
+        self._requests.pop("calc_scan", None)
         if not self._updating_path_display:
             self.project_dir_path = self.project_edit.text().strip()
             self.project_edit.setToolTip(self.project_dir_path)
-        self.autofill_client_from_project_dir()
+        self._reset_calc_sources()
         self.status_label.setText("Папка изменена. Нажмите «Обновить» или выберите папку через кнопку.")
         self.refresh_calc_models_table()
         self.refresh_preview()
@@ -710,8 +778,12 @@ class StulzPage(QWidget):
             return
         output_text = self.calc_output_edit.text().strip()
         output_path = Path(output_text) if output_text else None
-        self.open_calc_button.setEnabled(bool(output_path and output_path.is_file()))
-        self.open_calc_folder_button.setEnabled(bool(output_path and output_path.parent.is_dir()))
+        def apply(available):
+            self.open_calc_button.setEnabled(available[0])
+            self.open_calc_folder_button.setEnabled(available[1])
+        self._load_latest("output_buttons",
+                          lambda: (output_path.is_file(), output_path.parent.is_dir()) if output_path else (False, False),
+                          apply, lambda exc: apply((False, False)))
 
     def open_generated_calc(self) -> None:
         output_text = self.calc_output_edit.text().strip()
@@ -739,13 +811,8 @@ class StulzPage(QWidget):
 
     def _on_project_folder_selected(self, old_project: str, path: str) -> None:
         self.project_dir_path = path
-        self.autofill_client_from_project_dir(force=True)
-
         if path != old_project:
-            self.spec_dir_path = ""
-            self.output_dir_path = ""
-            self._set_line_path(self.spec_edit, "", is_file=False)
-            self._set_line_path(self.output_edit, "", is_file=False)
+            self._reset_calc_sources()
 
         brand = self.project_selector.brand_name()
         if brand and brand != self.brand_name:
@@ -753,6 +820,15 @@ class StulzPage(QWidget):
         self.scan_project(force=True)
         self.autofill_manager_from_project(force=False)
         self.remember_values()
+
+    def _reset_calc_sources(self) -> None:
+        self._requests.pop("calc_models", None)
+        self._calc_default_output_dir = ""
+        self._calc_manual_spec_files = []
+        self.calc_models_table.setRowCount(0)
+        self.spec_preview_button.setEnabled(False)
+        self._set_spec_dir_path("")
+        self.calc_output_edit.clear()
 
     def browse_output_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Выберите папку результата", self.output_path_text() or self.project_path_text())
@@ -785,33 +861,30 @@ class StulzPage(QWidget):
 
     def load_calc_template_sheets(self, refresh: bool = True) -> None:
         """Загружает доступные листы выбранного Excel-шаблона."""
-        template_path = Path(self.calc_template_edit.text().strip())
-        saved_sheet = self._saved("calc_template_sheet", "").strip()
-        self.calc_template_sheet_combo.blockSignals(True)
-        try:
-            self.calc_template_sheet_combo.clear()
-            if not template_path.exists():
-                self.calc_template_sheet_combo.addItem("Сначала выберите шаблон Calc", "")
-                return
+        path = self.calc_template_edit.text().strip()
+        fallback = resource_path(Path("templates") / "calc exel" / "Calc_14-08-26 Stulz.xlsx")
+        def read():
+            selected = Path(path) if path and Path(path).is_file() else fallback
+            return selected, list_sheets(selected)
 
-            sheets = list_sheets(template_path)
-            self.calc_template_sheet_combo.addItem("Выберите лист шаблона", "")
-            for sheet in sheets:
-                self.calc_template_sheet_combo.addItem(sheet, sheet)
-            saved_index = self.calc_template_sheet_combo.findData(saved_sheet)
-            if saved_index >= 0:
-                self.calc_template_sheet_combo.setCurrentIndex(saved_index)
-            elif sheets:
-                self.calc_template_sheet_combo.setCurrentIndex(1)
-        except Exception as exc:
-            self.calc_template_sheet_combo.clear()
-            self.calc_template_sheet_combo.addItem(f"Не удалось прочитать листы: {exc}", "")
-        finally:
-            self.calc_template_sheet_combo.blockSignals(False)
+        def apply(result):
+            selected, sheets = result
+            saved = self._saved("calc_template_sheet", "")
+            with QSignalBlocker(self.calc_template_sheet_combo):
+                self.calc_template_sheet_combo.clear()
+                self.calc_template_sheet_combo.addItem("Выберите лист шаблона", "")
+                for sheet in sheets:
+                    self.calc_template_sheet_combo.addItem(sheet, sheet)
+                index = self.calc_template_sheet_combo.findData(saved)
+                self.calc_template_sheet_combo.setCurrentIndex(index if index >= 0 else int(bool(sheets)))
+            self.calc_template_edit.setText(str(selected))
+            self.calc_template_edit.setToolTip(str(selected))
+            self._on_calc_template_sheet_changed()
+            if refresh:
+                self.refresh_preview()
 
-        self._on_calc_template_sheet_changed()
-        if refresh:
-            self.refresh_preview()
+        self._load_latest("template_sheets", read, apply,
+                          lambda exc: self.status_label.setText(f"Не удалось прочитать листы шаблона: {exc}"))
 
     def _on_calc_template_sheet_changed(self, *_args) -> None:
         self.settings.setValue(
@@ -825,7 +898,7 @@ class StulzPage(QWidget):
         if current:
             initial_path = current
         else:
-            output_dir = self.output_path_text().strip() or self.project_path_text().strip()
+            output_dir = getattr(self, "_calc_default_output_dir", "") or self.project_path_text().strip()
             project_name = Path(self.project_path_text().strip()).name or "Project"
             safe_project_name = re.sub(r'[<>:"/\\|?*]+', "_", project_name).strip(" ._") or "Project"
             filename = f"Calc_Stulz_{safe_project_name}_{datetime.now():%d-%m-%y}.xlsx"
@@ -905,32 +978,17 @@ class StulzPage(QWidget):
             self.load_sheets()
             self.remember_values()
 
-    def browse_template_file(self) -> None:
-        current_template = self._path_from_combo(self.template_combo)
-        start_dir = str(Path(current_template).parent) if current_template else self._saved("template_dir", self.project_path_text())
-        path, _ = QFileDialog.getOpenFileName(self, "Выберите Word-шаблон", start_dir, "Word (*.docx)")
-        if path:
-            index = self.owner._find_combo_path(self.template_combo, path)
-            if index < 0:
-                self.owner._add_path_item(self.template_combo, path, is_file=True)
-                index = self.template_combo.count() - 1
-            self.template_combo.setCurrentIndex(index)
-            self.settings.setValue("template_dir", str(Path(path).parent))
-            self.remember_values()
-
     def scan_project(self, force: bool = False) -> None:
         project_text = self.project_path_text().strip()
-        project_dir = Path(project_text) if project_text else None
-        if not project_dir or not project_dir.exists():
+        if not project_text:
             self.status_label.setText("Папка проекта не выбрана")
             return
+        self._scan_files(project_text, "calc_scan", force, self._apply_project_scan,
+                         lambda exc: self.status_label.setText(str(exc)))
 
-        self.project_selector.scan_async(self._apply_project_scan, force=force)
-
-    def _apply_project_scan(self, found: dict[str, list[Path]]) -> None:
+    def _apply_project_scan(self, found, output_dir, spec_dir) -> None:
+        self._calc_default_output_dir = output_dir
         old_calc = self._path_from_combo(self.calc_combo)
-        old_template = self._path_from_combo(self.template_combo)
-        project_info = self.project_selector.project_info(found.get("pdf_dirs", []))
 
         self.calc_combo.blockSignals(True)
         self.calc_combo.clear()
@@ -941,32 +999,8 @@ class StulzPage(QWidget):
             self.calc_combo.setCurrentIndex(old_calc_index)
         self.calc_combo.blockSignals(False)
 
-        self.template_combo.blockSignals(True)
-        self.template_combo.clear()
-        if old_template and Path(old_template).exists():
-            self.owner._add_path_item(self.template_combo, old_template, is_file=True)
-        for p in found.get("word", []):
-            if self.owner._find_combo_path(self.template_combo, str(p)) < 0:
-                self.owner._add_path_item(self.template_combo, str(p), is_file=True)
-        selected_template_index = self.owner._find_combo_path(self.template_combo, old_template) if old_template else -1
-        if selected_template_index < 0 and not old_template and found.get("word"):
-            newest_template = max(found["word"], key=lambda p: p.stat().st_mtime)
-            selected_template_index = self.owner._find_combo_path(self.template_combo, str(newest_template))
-        if selected_template_index >= 0:
-            self.template_combo.setCurrentIndex(selected_template_index)
-        self.template_combo.blockSignals(False)
-
-        if not self.output_path_text().strip():
-            guessed_output_dir = project_info.output_dir
-            self.output_dir_path = guessed_output_dir
-            self._set_line_path(self.output_edit, guessed_output_dir, is_file=False)
-
-        current_spec_text = self.spec_path_text().strip()
-        current_spec_dir = Path(current_spec_text) if current_spec_text else None
-        should_guess_spec_dir = not current_spec_text or bool(current_spec_dir and not current_spec_dir.exists())
-        if should_guess_spec_dir:
-            guessed_spec_dir = project_info.specifications_dir
-            self._set_spec_dir_path(guessed_spec_dir)
+        self._set_spec_dir_path(spec_dir)
+        self.settings.setValue("spec_dir", spec_dir)
 
         spec_hint = self._display_dir(self.spec_dir_path) if self.spec_dir_path else "не выбрана"
         self.status_label.setText(
@@ -978,22 +1012,7 @@ class StulzPage(QWidget):
         self.refresh_calc_models_table()
 
     def load_sheets(self, refresh: bool = True) -> None:
-        current = self.sheet_combo.currentText().strip() or self._saved("sheet_name", "")
-        self.sheet_combo.blockSignals(True)
-        self.sheet_combo.clear()
-        try:
-            calc_path = Path(self._path_from_combo(self.calc_combo))
-            if calc_path.exists():
-                sheets = list_sheets(calc_path)
-                self.sheet_combo.addItems(sheets)
-                if current and current in sheets:
-                    self.sheet_combo.setCurrentText(current)
-        except Exception:
-            self.sheet_combo.addItem("")
-        finally:
-            self.sheet_combo.blockSignals(False)
-        if refresh:
-            self.refresh_preview()
+        self._load_workbook_sheets(False, refresh)
 
     # ------------------------- autofill manager/client -------------------------
     def autofill_client_from_project_dir(self, force: bool = False) -> None:
@@ -1017,9 +1036,17 @@ class StulzPage(QWidget):
             return
         project_text = self.project_path_text().strip()
         project_dir = Path(project_text) if project_text else None
-        if not project_dir or not project_dir.exists():
+        if not project_dir:
             return
-        profile = find_manager_in_project(project_dir)
+
+        def apply(profile):
+            if project_text == self.project_path_text() and (force or not self.owner._has_saved_manager_profile()):
+                self._apply_project_manager(profile)
+
+        self._load_latest("project_manager", lambda: find_manager_in_project(project_dir), apply,
+                          lambda exc: self.status_label.setText(f"Не удалось прочитать данные исполнителя: {exc}"))
+
+    def _apply_project_manager(self, profile) -> None:
         if profile.is_empty():
             return
         self.owner._set_manager_profile(profile)
@@ -1056,13 +1083,14 @@ class StulzPage(QWidget):
         if not hasattr(self, "calc_models_table"):
             return
         if not getattr(self, "_calc_models_entries_ready", False):
+            self.spec_preview_button.setEnabled(False)
             previous = self._calc_model_table_state()
             manual_paths = list(getattr(self, "_calc_manual_spec_files", []) or [])
             project_text = self.project_path_text().strip()
             spec_text = self.spec_path_text().strip()
             self.calc_models_status_label.setText("Идёт загрузка позиций Calc.pdf…")
-            self.owner.run_background(
-                lambda: self._discover_calc_entries(manual_paths, project_text, spec_text),
+            self._load_latest(
+                "calc_models", lambda: self._discover_calc_entries(manual_paths, project_text, spec_text),
                 lambda entries: self._continue_calc_models_refresh(entries, previous),
                 self._show_calc_models_error,
             )
@@ -1133,6 +1161,7 @@ class StulzPage(QWidget):
             self.calc_models_status_label.setText(f"Не удалось прочитать Calc.pdf: {exc}")
         finally:
             table.blockSignals(False)
+            self.spec_preview_button.setEnabled(bool(table.rowCount()))
 
     @staticmethod
     def _discover_calc_entries(manual_paths, project_text: str, spec_text: str):
@@ -1239,19 +1268,26 @@ class StulzPage(QWidget):
 
     def generate_calc_file(self) -> None:
         try:
+            from core.cpp_calc_maker import CppCalcMaker
             from core.stulz_calc_writer import StulzCalcWriter
 
             self.validate_calc_parameters()
-            self.refresh_calc_models_table()
             selected = [row for row in self.selected_calc_models() if row.get("enabled")]
             if not selected:
                 raise ValueError("Отметьте хотя бы одну позицию в таблице на вкладке «1. Собрать расчёт».")
 
             values = self.calc_parameter_values()
+            source_currencies = {str(row.get("currency") or "").strip().upper() for row in selected}
+            if "" in source_currencies:
+                raise ValueError("В Calc.pdf не определена валюта одной или нескольких выбранных моделей.")
+            if len(source_currencies) != 1:
+                raise ValueError("Для одного Calc выберите модели в одной исходной валюте.")
+            source_currency = next(iter(source_currencies))
             output_path = Path(values["Сохранить Calc"])
             if output_path.resolve() == Path(values["Шаблон Calc"]).resolve():
                 raise ValueError("Нельзя сохранять результат поверх файла шаблона.")
-            if output_path.exists():
+            overwrite = output_path.exists()
+            if overwrite:
                 answer = QMessageBox.question(
                     self,
                     "Перезаписать Calc?",
@@ -1264,12 +1300,43 @@ class StulzPage(QWidget):
 
             self.spec_preview_button.setEnabled(False)
             self.spec_preview_button.setText("Формирую Calc…")
-            QApplication.processEvents()
-            result = StulzCalcWriter().write(
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка", str(exc))
+            return
+
+        def write_calc():
+            cpp_result = CppCalcMaker().calculate(
+                [
+                    {
+                        "model": row.get("model"),
+                        "quantity": row.get("qty_value"),
+                        "unit_purchase_price": row.get("unit_purchase_price"),
+                        "currency": row.get("currency"),
+                        "source": row.get("calc_pdf"),
+                        "brand": "Stulz",
+                    }
+                    for row in selected
+                ],
+                brand="Stulz",
+                scenario=str(values["Условия поставки"]),
+                currency=source_currency,
+                margin_percent=values["Маржа, %"],
+                vat_percent=values["НДС, %"],
+            )
+            normalized = [
+                {
+                    **row,
+                    "unit_purchase_price": cpp_result["positions"][index]["unit_price"],
+                    "currency": cpp_result["positions"][index]["currency"],
+                }
+                for index, row in enumerate(selected)
+            ]
+            return StulzCalcWriter().write(
                 template_path=values["Шаблон Calc"],
                 sheet_name=values["Лист шаблона"],
                 output_path=output_path,
-                models=selected,
+                overwrite=overwrite,
+                models=normalized,
                 currency=values["Валюта"],
                 delivery_terms=values["Условия поставки"],
                 delivery_point=values["Пункт поставки"],
@@ -1277,6 +1344,11 @@ class StulzPage(QWidget):
                 vat_percent=values["НДС, %"],
                 margin_percent=values["Маржа, %"],
             )
+
+        def saved(result):
+            self.setEnabled(True)
+            self.spec_preview_button.setEnabled(bool(self.calc_models_table.rowCount()))
+            self.spec_preview_button.setText("Сформировать расчёт")
             self.remember_values()
             self.calc_models_status_label.setText(f"Calc сформирован: {result.name}")
             self._update_calc_open_buttons()
@@ -1294,11 +1366,14 @@ class StulzPage(QWidget):
                 self.open_generated_calc()
             elif clicked == open_folder_action:
                 self.open_calc_output_folder()
-        except Exception as exc:
-            QMessageBox.critical(self, "Ошибка", f"Не удалось сформировать Calc:\n{exc}")
-        finally:
-            self.spec_preview_button.setEnabled(True)
+        def failed(exc):
+            self.setEnabled(True)
+            self.spec_preview_button.setEnabled(bool(self.calc_models_table.rowCount()))
             self.spec_preview_button.setText("Сформировать расчёт")
+            QMessageBox.critical(self, "Ошибка", f"Не удалось сформировать Calc:\n{exc}")
+
+        self.setEnabled(False)
+        self.owner.run_background(write_calc, saved, failed)
 
     def clear_spec_models(self) -> None:
         self.spec_models_table.setRowCount(0)
@@ -1454,10 +1529,10 @@ class StulzPage(QWidget):
 
     # ------------------------- context/generate/preview -------------------------
     def make_context(self) -> OfferContext:
-        project_dir = Path(self.offer_project_path_text().strip())
+        project_text = self.offer_project_path_text().strip()
+        project_dir = Path(project_text)
         output_dir = Path(self.output_path_text().strip() or project_dir)
-        spec_text = infer_specifications_dir(str(project_dir)) if project_dir.exists() else ""
-        pdf_dir = Path(spec_text) if spec_text and Path(spec_text).exists() else (project_dir if project_dir.exists() else None)
+        pdf_dir = Path(self._offer_spec_dir or project_text) if project_text else None
         calc_text = self._path_from_combo(self.offer_calc_combo).strip()
         template_text = self._path_from_combo(self.template_combo).strip()
         signer = self.owner._selected_signer()
@@ -1495,30 +1570,108 @@ class StulzPage(QWidget):
             raise ValueError("Word-шаблон должен быть файлом .docx")
 
     def refresh_preview(self) -> None:
+        if "offer" not in self._loaded_stages:
+            return
+        self._preview_revision += 1
+        self.generate_btn.setEnabled(False)
+        if not self._preview_busy and not self._offer_scan_pending and not self._offer_sheets_pending:
+            self._preview_timer.start()
+
+    @staticmethod
+    def _preview_input(context):
         try:
-            context = self.make_context()
-            module = self._ensure_runtime_layers_loaded()
-            self.refresh_spec_models(context)
-            if not context.calc_path.exists():
-                self.preview.setPlainText("Excel-файл пока не выбран или не найден.")
+            stat = context.calc_path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
+        return context.project_dir, context.calc_path, context.sheet_name, stamp
+
+    def _start_preview(self) -> None:
+        from gui.pages.stulz_currency_runtime import detect_stulz_currency
+        from brands.stulz_ui_runtime import prepare_preview
+        from gui.pages.stulz_calc_mapping_runtime import display_spec_rows
+        from gui.pages.stulz_position_selection_runtime import display_calc_positions
+
+        if self._offer_scan_pending or self._offer_sheets_pending or self._offer_scan_error:
+            return
+        context = self.make_context()
+        reviewed = getattr(self, "_preview_source", None)
+        rematch = getattr(self, "_stulz_force_auto_spec_rematch", False)
+        previous = self.current_spec_model_state() if not rematch else {}
+        selected = dict(self._stulz_calc_position_enabled)
+        revision = self._preview_revision
+        self._preview_busy = True
+        self.preview.setPlainText("Проверяю Excel и спецификации…")
+        self._stulz_data_refresh_label.setText("Читаю файлы проекта…")
+
+        currency_key = self._currency_source_key()
+        detect_currency = currency_key != getattr(self, "_stulz_currency_source_key", "")
+
+        def prepare():
+            if detect_currency:
+                context.brand_options["stulz_currency"] = detect_stulz_currency(context.calc_path, context.sheet_name)
+            source = self._preview_input(context)
+            enabled = selected if source == reviewed else {}
+            data = prepare_preview(context, previous if source == reviewed else {}, enabled)
+            if self._preview_input(context) != source:
+                raise ValueError("Расчёт изменился во время чтения. Обновите предпросмотр.")
+            return source, enabled, data
+
+        def finish(result, error=None):
+            self._preview_busy = False
+            if revision != self._preview_revision:
+                if not self._offer_scan_pending and not self._offer_sheets_pending:
+                    self._preview_timer.start()
                 return
-            module = module or get_brand_module(context.brand)
-            self.preview.setPlainText(module.preview(context))
-        except Exception as exc:
-            self.preview.setPlainText(f"Не удалось прочитать данные: {exc}")
-            self.refresh_spec_models(None)
+            if detect_currency and not error:
+                self._save_detected_currency(currency_key, context.brand_options["stulz_currency"])
+            source, enabled, data = result
+            items, rows, text, summary, self._reviewed_calc = data
+            if context.pdf_dir:
+                self._offer_spec_dir = str(context.pdf_dir)
+            self._preview_source = source
+            self._stulz_force_auto_spec_rematch = False
+            self._stulz_calc_position_enabled = enabled
+            display_calc_positions(self, items)
+            display_spec_rows(self, rows)
+            self.preview.setPlainText(text)
+            self._set_spec_summary(summary)
+            self._fit_all_main_content()
+            stamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+            self._stulz_data_refresh_label.setText(
+                "Ошибка проверки" if error else f"Обновлено: {stamp}"
+            )
+            self.generate_btn.setEnabled(bool(self._reviewed_calc and self._reviewed_calc.items) and not error)
+
+        self.owner.run_background(
+            prepare,
+            finish,
+            lambda exc: finish((None, {}, ([], [], f"Не удалось прочитать данные: {exc}", [], None)), exc),
+        )
 
     def generate(self) -> None:
-        try:
-            self.generate_btn.setEnabled(False)
-            self.status_label.setText("Формирую КП...")
-            QApplication.processEvents()
+        if not self.generate_btn.isEnabled() or self._reviewed_calc is None:
+            return
+        context = self.make_context()
+        reviewed = self._preview_source
+        calc = self._reviewed_calc
+        revision = self._preview_revision
+        self.status_label.setText("Формирую КП…")
 
-            context = self.make_context()
+        def write_offer():
             self.validate_context(context)
-            module = get_brand_module(context.brand)
-            out = module.make_offer(context)
+            if self._preview_input(context) != reviewed:
+                raise ValueError("Расчёт изменился. Обновите предпросмотр и проверьте выбранные позиции.")
+            return STULZ_RUNTIME.make_offer(context, calc=calc)
 
+        def saved(out):
+            # Saving changes the next revision, not the reviewed Excel or specifications.
+            match = re.search(r"_rev(\d+)$", out.stem, re.I)
+            if match and revision == self._preview_revision:
+                self.preview.setPlainText(re.sub(
+                    r"^Версия КП: \d+$", f"Версия КП: {int(match[1]) + 1}",
+                    self.preview.toPlainText(), flags=re.M,
+                ))
             self.remember_values()
             self.status_label.setText(f"Готово: {out.name}")
 
@@ -1536,12 +1689,13 @@ class StulzPage(QWidget):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out.parent)))
             elif clicked == open_file_btn:
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
-        except Exception as exc:
+
+        def failed(exc):
             self.status_label.setText("Ошибка формирования")
-            QMessageBox.critical(self, "Ошибка", str(exc))
-        finally:
-            self.generate_btn.setEnabled(True)
             self.refresh_preview()
+            QMessageBox.critical(self, "Ошибка", str(exc))
+
+        self.generate_btn.run(self, write_offer, saved, failed)
 
     # ------------------------- persistence/page hooks -------------------------
     def remember_values(self) -> None:
@@ -1567,20 +1721,27 @@ class StulzPage(QWidget):
         self.settings.sync()
 
     def on_settings_changed(self) -> None:
-        template_path = self._saved("template_path", "")
-        if template_path:
-            index = self.owner._find_combo_path(self.template_combo, template_path)
-            if index < 0:
-                self.owner._add_path_item(self.template_combo, template_path, is_file=True)
-                index = self.template_combo.count() - 1
-            self.template_combo.setCurrentIndex(index)
+        if self.calc_only:
+            template_path = self._saved("calc_template_path", "")
+            if template_path and template_path != self.calc_template_edit.text().strip():
+                self.calc_template_edit.setText(template_path)
+                self.calc_template_edit.setToolTip(template_path)
+                self.load_calc_template_sheets(refresh=False)
+            return
+        load_word_templates(self.template_combo, "Stulz", self._saved("template_path", ""))
         self.refresh_preview()
 
     def clear_cache(self) -> None:
+        self._requests.clear()
+        self._offer_scan_error = False
+        self._offer_scan_pending = False
+        self._offer_sheets_pending = False
+        self._offer_spec_dir = ""
+        self.refresh_preview()
         self.project_dir_path = ""
         self.output_dir_path = ""
         self.spec_dir_path = ""
-        self._set_line_path(self.project_edit, "", is_file=False)
+        self.project_selector.set_project_path("")
         self.offer_project_selector.set_project_path("")
         self._set_line_path(self.output_edit, "", is_file=False)
         self._set_line_path(self.spec_edit, "", is_file=False)
@@ -1598,7 +1759,7 @@ class StulzPage(QWidget):
         self.calc_combo.clear()
         self.offer_calc_combo.clear()
         self.offer_sheet_combo.clear()
-        self.template_combo.clear()
+        load_word_templates(self.template_combo, "Stulz", "")
         self.sheet_combo.clear()
         self.clear_spec_models()
         self.calc_models_table.setRowCount(0)

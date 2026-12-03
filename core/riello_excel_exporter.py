@@ -108,7 +108,35 @@ def _first_sheet_starting(wb, prefix: str):
     for ws in wb.worksheets:
         if ws.title.lower().startswith(prefix_lower):
             return ws
-    return wb.worksheets[0]
+    raise ValueError(f"В Excel-шаблоне Riello нет листа {prefix}.")
+
+
+def validate_riello_calc_workbook(wb) -> None:
+    required = {"conf", "UPS configuration"}
+    missing = required.difference(wb.sheetnames)
+    if not any(name.lower().startswith("ddp") for name in wb.sheetnames):
+        missing.add("DDP")
+    if missing:
+        names = ", ".join(sorted(missing))
+        raise ValueError(
+            f"Выбран не шаблон расчета Riello: отсутствуют листы {names}. "
+            "Выберите Excel-шаблон Riello (calc_08-04-26 UPS.xlsx)."
+        )
+
+
+def is_riello_calc_template(path: str | Path) -> bool:
+    path = Path(path)
+    if not path.is_file() or path.suffix.lower() not in {".xlsx", ".xlsm"}:
+        return False
+    try:
+        wb = load_workbook(path, read_only=True, keep_links=False)
+        try:
+            validate_riello_calc_workbook(wb)
+        finally:
+            wb.close()
+    except Exception:
+        return False
+    return True
 
 
 def _ensure_sheet(wb, name: str):
@@ -189,6 +217,10 @@ def _write_conf_sheet(wb, config: RielloQuoteConfig) -> int:
 
 def _write_ups_configuration(wb, config: RielloQuoteConfig) -> int:
     ws = _ensure_sheet(wb, "UPS configuration")
+    # This sheet is rebuilt as a table. The source template merges F8:G8 and
+    # F15:G15, which overlap line items when several options are selected.
+    for merged_range in list(ws.merged_cells.ranges):
+        ws.unmerge_cells(str(merged_range))
     _clear_range(ws, 1, max(80, ws.max_row), 1, 10)
 
     ws["A2"] = "V1"
@@ -278,16 +310,16 @@ def export_riello_excel(template_path: str | Path, output_path: str | Path, conf
         raise FileNotFoundError(f"Excel-шаблон Riello не найден: {template_path}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    wb = load_workbook(template_path, keep_links=False)
-    conf_total_row = _write_conf_sheet(wb, config)
-    _write_ups_configuration(wb, config)
-    _write_ddp_sheet(wb, config, conf_total_row)
-
+    wb = load_workbook(template_path, keep_links=True)
     try:
+        validate_riello_calc_workbook(wb)
+        conf_total_row = _write_conf_sheet(wb, config)
+        _write_ups_configuration(wb, config)
+        _write_ddp_sheet(wb, config, conf_total_row)
+
         wb.calculation.fullCalcOnLoad = True
         wb.calculation.forceFullCalc = True
-    except Exception:
-        pass
-
-    wb.save(output_path)
+        wb.save(output_path)
+    finally:
+        wb.close()
     return output_path

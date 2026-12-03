@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-import sys
 
 from openpyxl import load_workbook
 from PySide6.QtWidgets import QComboBox, QGridLayout
@@ -130,96 +129,40 @@ def _is_money_total_label(value: object) -> bool:
     return any(marker in text for marker in _MONEY_TOTAL_LABEL_MARKERS)
 
 
-def _detect_exchange_rate_from_sheet(ws) -> float | None:
-    max_row = min(int(ws.max_row or 0), 120)
-    max_col = min(int(ws.max_column or 0), 60)
-    if max_row <= 0 or max_col <= 0:
-        return None
-
-    for row in range(1, max_row + 1):
-        label_cols = [
-            col
-            for col in range(1, max_col + 1)
-            if _is_rate_label(getattr(ws.cell(row, col), "value", None))
-        ]
-        if not label_cols:
-            continue
-
-        first_label_col = min(label_cols)
-        for col in range(first_label_col + 1, max_col + 1):
-            rate = _number(getattr(ws.cell(row, col), "value", None))
-            if rate is not None and rate > 0:
-                return rate
-
+def _detect_exchange_rate_from_sheet(rows) -> float | None:
+    for row in rows[:120]:
+        for col, cell in enumerate(row[:60]):
+            if _is_rate_label(cell.value):
+                for value_cell in row[col + 1:60]:
+                    rate = _number(value_cell.value)
+                    if rate is not None and rate > 0:
+                        return rate
+                break
     return None
 
 
-def _collect_row_currencies(ws, row: int, max_col: int) -> set[str]:
-    found: set[str] = set()
-    for col in range(1, max_col + 1):
-        cell = ws.cell(row, col)
-
-        # In total rows the displayed currency usually lives in number_format of
-        # formula/value cells. Check the format even when cached formula value is
-        # empty, because old Excel files may not expose formula results.
-        currency = _currency_from_number_format(getattr(cell, "number_format", ""))
-        if currency:
-            found.add(currency)
-
-        currency = _currency_from_text(getattr(cell, "value", None))
-        if currency:
-            found.add(currency)
-
+def _row_currencies(row) -> set[str]:
+    found = set()
+    for cell in row:
+        for currency in (_currency_from_number_format(cell.number_format), _currency_from_text(cell.value)):
+            if currency:
+                found.add(currency)
     return found
 
 
-def _detect_currency_from_money_rows(ws) -> str:
-    max_row = min(int(ws.max_row or 0), 180)
-    max_col = min(int(ws.max_column or 0), 100)
-    if max_row <= 0 or max_col <= 0:
-        return ""
-
-    row_hits: list[str] = []
-    for row in range(1, max_row + 1):
-        has_money_total_label = any(
-            _is_money_total_label(getattr(ws.cell(row, col), "value", None))
-            for col in range(1, min(max_col, 12) + 1)
-        )
-        if not has_money_total_label:
-            continue
-
-        currencies = _collect_row_currencies(ws, row, max_col)
-        if len(currencies) == 1:
-            row_hits.append(next(iter(currencies)))
-        elif len(currencies) > 1:
-            return ""
-
-    unique = set(row_hits)
-    if len(unique) == 1:
-        return next(iter(unique))
-    return ""
+def _detect_currency_from_money_rows(rows) -> str:
+    found = set()
+    for row in rows:
+        if any(_is_money_total_label(cell.value) for cell in row[:12]):
+            found.update(_row_currencies(row))
+    return next(iter(found)) if len(found) == 1 else ""
 
 
-def _detect_currency_from_sheet_scan(ws) -> str:
-    found: set[str] = set()
-    max_row = min(int(ws.max_row or 0), 140)
-    max_col = min(int(ws.max_column or 0), 100)
-    if max_row <= 0 or max_col <= 0:
-        return ""
-
-    for row in ws.iter_rows(min_row=1, max_row=max_row, min_col=1, max_col=max_col):
-        for cell in row:
-            currency = _currency_from_text(getattr(cell, "value", None))
-            if currency:
-                found.add(currency)
-
-            currency = _currency_from_number_format(getattr(cell, "number_format", ""))
-            if currency:
-                found.add(currency)
-
-    if len(found) == 1:
-        return next(iter(found))
-    return ""
+def _detect_currency_from_sheet_scan(rows) -> str:
+    found = set()
+    for row in rows[:140]:
+        found.update(_row_currencies(row))
+    return next(iter(found)) if len(found) == 1 else ""
 
 
 def _resolve_currency(rate: float | None, detected: str) -> str:
@@ -261,15 +204,19 @@ def detect_stulz_currency(calc_path: str | Path, sheet_name: str | None) -> str:
 
     workbook = None
     try:
-        workbook = load_workbook(path, read_only=True, data_only=True)
+        workbook = load_workbook(path, read_only=True, data_only=True, keep_links=False)
         if sheet_name and sheet_name in workbook.sheetnames:
             ws = workbook[sheet_name]
         else:
             ws = workbook[workbook.sheetnames[0]]
 
+        # Random cell access on a read-only worksheet reparses its XML from
+        # the beginning. Read the bounded range once, retaining cell formats.
+        rows = list(ws.iter_rows(max_row=min(ws.max_row or 180, 180),
+                                 max_col=min(ws.max_column or 100, 100)))
         rate = parsed_rate
         if rate is None:
-            rate = _detect_exchange_rate_from_sheet(ws)
+            rate = _detect_exchange_rate_from_sheet(rows)
 
         # Prefer an explicit marker in the selected sheet title when there is no
         # high-rate KZT signal.
@@ -279,12 +226,12 @@ def detect_stulz_currency(calc_path: str | Path, sheet_name: str | None) -> str:
             if resolved:
                 return resolved
 
-        money_rows_currency = _detect_currency_from_money_rows(ws)
+        money_rows_currency = _detect_currency_from_money_rows(rows)
         resolved = _resolve_currency(rate, money_rows_currency)
         if resolved:
             return resolved
 
-        sheet_currency = _detect_currency_from_sheet_scan(ws)
+        sheet_currency = _detect_currency_from_sheet_scan(rows)
         resolved = _resolve_currency(rate, sheet_currency)
         if resolved:
             return resolved
@@ -328,10 +275,10 @@ def _move_grid_row(grid: QGridLayout, old_row: int, new_row: int) -> None:
 
 def _currency_source_key(self) -> str:
     try:
-        calc_path = self._path_from_combo(self.calc_combo).strip()
+        calc_path = self._path_from_combo(self.offer_calc_combo).strip()
     except Exception:
         calc_path = ""
-    sheet = self.sheet_combo.currentText().strip() if hasattr(self, "sheet_combo") else ""
+    sheet = self.offer_sheet_combo.currentText().strip()
     return f"{calc_path}|{sheet}"
 
 
@@ -358,31 +305,11 @@ def _set_currency_value(self, value: str) -> None:
         setattr(self, "_stulz_setting_currency_programmatically", False)
 
 
-def _auto_detect_currency(self, force: bool = False) -> None:
-    combo = getattr(self, "currency_combo", None)
-    if combo is None:
-        return
-
-    source_key = _currency_source_key(self)
-    previous_key = str(getattr(self, "_stulz_currency_source_key", "") or "")
-    if not force and source_key == previous_key and currency_value(self):
-        return
-
-    try:
-        calc_path = self._path_from_combo(self.calc_combo).strip()
-    except Exception:
-        calc_path = ""
-    sheet_name = self.sheet_combo.currentText().strip() if hasattr(self, "sheet_combo") else ""
-    detected = detect_stulz_currency(calc_path, sheet_name)
-
-    _set_currency_value(self, detected)
+def _save_detected_currency(self, source_key: str, value: str) -> None:
+    _set_currency_value(self, value)
     self._stulz_currency_source_key = source_key
-    try:
-        self.settings.setValue("stulz_currency", detected)
-        self.settings.setValue("stulz_currency_source_key", source_key)
-        self.settings.sync()
-    except Exception:
-        pass
+    self.settings.setValue("stulz_currency", value)
+    self.settings.setValue("stulz_currency_source_key", source_key)
 
 
 def _on_currency_changed(self, *_args) -> None:
@@ -436,8 +363,6 @@ def _ensure_currency_control(self) -> None:
     if current_key and current_key == saved_key and saved_currency in _SUPPORTED_CURRENCIES:
         _set_currency_value(self, saved_currency)
         self._stulz_currency_source_key = current_key
-    else:
-        _auto_detect_currency(self, force=True)
 
 
 def make_context(self):
@@ -461,7 +386,7 @@ def remember_values(self) -> None:
     self._stulz_currency_original_remember_values()
     try:
         self.settings.setValue("stulz_currency", currency_value(self))
-        self.settings.setValue("stulz_currency_source_key", _currency_source_key(self))
+        self.settings.setValue("stulz_currency_source_key", getattr(self, "_stulz_currency_source_key", ""))
         self.settings.sync()
     except Exception:
         pass
@@ -479,35 +404,13 @@ def clear_cache(self) -> None:
     self._stulz_currency_source_key = ""
 
 
-def scan_project(self, force: bool = False) -> None:
-    old_key = _currency_source_key(self)
-    self._stulz_currency_original_scan_project(force)
-    new_key = _currency_source_key(self)
-    if new_key != old_key:
-        _auto_detect_currency(self, force=True)
-
-
-def load_sheets(self, refresh: bool = True) -> None:
-    old_key = _currency_source_key(self)
-    self._stulz_currency_original_load_sheets(refresh)
-    new_key = _currency_source_key(self)
-    if new_key != old_key:
-        _auto_detect_currency(self, force=True)
-
-
-def _install() -> None:
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is None:
-        return
+def install_page_methods(page_class) -> None:
 
     originals = {
         "make_context": "_stulz_currency_original_make_context",
         "validate_context": "_stulz_currency_original_validate_context",
         "remember_values": "_stulz_currency_original_remember_values",
         "clear_cache": "_stulz_currency_original_clear_cache",
-        "scan_project": "_stulz_currency_original_scan_project",
-        "load_sheets": "_stulz_currency_original_load_sheets",
     }
     for method_name, saved_name in originals.items():
         if not hasattr(page_class, saved_name):
@@ -517,29 +420,12 @@ def _install() -> None:
         "_currency_source_key": _currency_source_key,
         "currency_value": currency_value,
         "_set_currency_value": _set_currency_value,
-        "_auto_detect_currency": _auto_detect_currency,
+        "_save_detected_currency": _save_detected_currency,
         "_on_stulz_currency_changed": _on_currency_changed,
         "_ensure_currency_control": _ensure_currency_control,
         "make_context": make_context,
         "validate_context": validate_context,
         "remember_values": remember_values,
         "clear_cache": clear_cache,
-        "scan_project": scan_project,
-        "load_sheets": load_sheets,
     }.items():
         setattr(page_class, name, function)
-
-    try:
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is not None:
-            for widget in app.allWidgets():
-                if isinstance(widget, page_class):
-                    widget._ensure_currency_control()
-                    widget._auto_detect_currency(force=False)
-                    widget.refresh_preview()
-    except Exception:
-        pass
-
-
-_install()

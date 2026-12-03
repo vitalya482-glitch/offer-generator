@@ -5,6 +5,9 @@ from pathlib import Path
 import zipfile
 import xml.etree.ElementTree as ET
 
+from gui.word_template_combo import load_word_templates
+from gui.offer_button import OfferButton
+
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -21,8 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from brands.dc_eltek import (
+    clear_offer_cache,
     detect_dc_eltek_currency,
-    find_default_dc_eltek_template,
     make_offer as make_dc_eltek_offer_ru,
     preview as build_dc_eltek_preview,
 )
@@ -295,7 +298,7 @@ class DcEltekPage(QWidget):
 
         self.client_edit = QLineEdit(self._saved("dc_eltek_client", ""))
         self.client_edit.setPlaceholderText("Клиент")
-        self.client_edit.editingFinished.connect(self._on_field_changed)
+        self.client_edit.editingFinished.connect(self.remember_values)
         owner._add_row(form, 0, "Клиент", self.client_edit, None, None)
 
         self.calc_path_edit = QLineEdit(self._saved("dc_eltek_calc_path", ""))
@@ -316,22 +319,21 @@ class DcEltekPage(QWidget):
         self.currency_combo.currentIndexChanged.connect(self._on_currency_changed)
         owner._add_row(form, 3, "Валюта", self.currency_combo, None, None)
 
-        saved_template = self._saved("dc_eltek_template_path", "") or find_default_dc_eltek_template()
-        self.template_path_edit = QLineEdit(saved_template)
-        self.template_path_edit.setPlaceholderText("Шаблон КП .docx")
-        self.template_path_edit.editingFinished.connect(self._on_field_changed)
-        owner._add_row(form, 4, "Шаблон КП", self.template_path_edit, "Выбрать", self.select_template_file)
+        self.template_combo = QComboBox()
+        load_word_templates(self.template_combo, "dc_eltek", self._saved("dc_eltek_template_path", ""))
+        self.template_combo.currentTextChanged.connect(self.remember_values)
+        owner._add_row(form, 4, "Шаблон КП", self.template_combo, None, None)
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(8)
 
-        self.generate_ru_btn = QPushButton("Сформировать КП RU")
+        self.generate_ru_btn = OfferButton("Сформировать КП RU")
         self.generate_ru_btn.setObjectName("PrimaryButton")
         self.generate_ru_btn.clicked.connect(lambda: self.generate_offer("ru"))
         buttons.addWidget(self.generate_ru_btn, 2)
 
-        self.generate_en_btn = QPushButton("Generate offer EN")
+        self.generate_en_btn = OfferButton("Generate offer EN")
         self.generate_en_btn.clicked.connect(lambda: self.generate_offer("en"))
         buttons.addWidget(self.generate_en_btn, 2)
 
@@ -394,19 +396,9 @@ class DcEltekPage(QWidget):
             self.sheet_combo.clear()
             self._set_currency_value("")
             self.preview_box.setPlainText("Идёт загрузка данных проекта…")
-            self.owner.run_background(
-                lambda: find_calc_file_in_sales(project_dir),
-                self._apply_initial_calc_search,
-                self._show_initial_calc_search_error,
-            )
+            self._find_calc_async(project_dir, initial=True, warn=False)
             return True
         return False
-
-    def _apply_initial_calc_search(self, calc_path: str) -> None:
-        if calc_path:
-            self.calc_path_edit.setText(calc_path)
-            self.calc_path_edit.setToolTip(calc_path)
-        self._reload_calc_dependent_data(initial=True)
 
     def _show_initial_calc_search_error(self, error: Exception) -> None:
         self.preview_box.setPlainText(f"Не удалось найти расчёт: {error}")
@@ -433,11 +425,12 @@ class DcEltekPage(QWidget):
         self.settings.setValue("dc_eltek_calc_path", self.calc_path_edit.text().strip())
         self.settings.setValue("dc_eltek_sheet_name", self.sheet_combo.currentText().strip())
         self.settings.setValue("dc_eltek_currency", self._currency_value())
-        self.settings.setValue("dc_eltek_template_path", self.template_path_edit.text().strip())
+        self.settings.setValue("dc_eltek_template_path", (self.template_combo.currentData() or ""))
         self.settings.setValue("dc_eltek_last_output_path", self.last_output_path)
         self.settings.sync()
 
     def clear_cache(self) -> None:
+        clear_offer_cache()
         for key in (
             "dc_eltek_project_dir",
             "dc_eltek_client",
@@ -454,7 +447,7 @@ class DcEltekPage(QWidget):
         self.calc_path_edit.clear()
         self.sheet_combo.clear()
         self._set_currency_value("")
-        self.template_path_edit.setText(find_default_dc_eltek_template())
+        load_word_templates(self.template_combo, "dc_eltek", "")
         self.last_output_path = ""
         self.preview_box.clear()
         self._update_open_buttons()
@@ -464,10 +457,6 @@ class DcEltekPage(QWidget):
         self.preview_box.setMinimumHeight(int(260 * scale))
 
     def on_settings_changed(self) -> None:
-        self._update_preview()
-
-    def _on_field_changed(self) -> None:
-        self.remember_values()
         self._update_preview()
 
     def _on_currency_changed(self) -> None:
@@ -522,42 +511,31 @@ class DcEltekPage(QWidget):
             self._set_currency_value("")
             self.last_output_path = ""
 
-        calc_path = find_calc_file_in_sales(project_dir)
-        if not calc_path:
-            if show_warning:
-                QMessageBox.warning(
-                    self,
-                    "DC Eltek",
-                    "В папке проекта не найден Excel calc.\n\n"
-                    "Проверялись папки sales / sales docs / 03_sales docs и подпапки проекта.",
-                )
-            self.remember_values()
-            self._update_preview()
-            self._update_open_buttons()
-            return False
-
-        if self.calc_path_edit.text().strip() != calc_path:
-            self.calc_path_edit.setText(calc_path)
-            self.calc_path_edit.setToolTip(calc_path)
-            self.last_output_path = ""
-        self._reload_calc_dependent_data(initial=False)
+        self._find_calc_async(project_dir, initial=False, warn=show_warning)
         return True
 
-    def select_template_file(self) -> None:
-        start_dir = self.project_path_text() or str(Path.home())
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Выберите шаблон КП",
-            start_dir,
-            "Word templates (*.docx);;All files (*.*)",
-        )
-        if not path:
-            return
-        self.template_path_edit.setText(path)
-        self.remember_values()
-        self._update_preview()
+    def _find_calc_async(self, project_dir: str, *, initial: bool, warn: bool) -> None:
+        token = self._search_token = object()
+        original = self.calc_path_edit.text()
+        def current():
+            return (self._search_token is token and project_dir == self.project_path_text()
+                    and original == self.calc_path_edit.text())
+        def finish(path):
+            if not current():
+                return
+            if not path and warn:
+                QMessageBox.warning(self, "DC Eltek", "В папке проекта не найден Excel calc.")
+            self.calc_path_edit.setText(path or "")
+            self.calc_path_edit.setToolTip(path or "")
+            self.last_output_path = ""
+            self._reload_calc_dependent_data(initial=initial)
+        def failed(error):
+            if current():
+                self._show_initial_calc_search_error(error)
+        self.owner.run_background(lambda: find_calc_file_in_sales(project_dir), finish, failed)
 
     def refresh_data(self) -> None:
+        clear_offer_cache()
         if self.project_path_text():
             self._auto_find_calc_from_project(show_warning=True, force=True)
         else:
@@ -633,7 +611,7 @@ class DcEltekPage(QWidget):
             "calc_path": self.calc_path_edit.text().strip(),
             "sheet_name": self.sheet_combo.currentText().strip(),
             "currency": self._currency_value(),
-            "template_path": self.template_path_edit.text().strip(),
+            "template_path": (self.template_combo.currentData() or ""),
             "offer_language": language,
             "signer_name": str(signer.get("name", "")),
             "signer_position": str(signer.get("position", "")),
@@ -657,8 +635,9 @@ class DcEltekPage(QWidget):
         self.remember_values()
         language = "en" if language == "en" else "ru"
 
-        if not self.calc_path_edit.text().strip() and self.project_path_text():
+        if self.project_path_text() and not self._calc_belongs_to_current_project():
             self._auto_find_calc_from_project(show_warning=True, force=True)
+            return
 
         data = self._context_dict(language)
         missing: list[str] = []
@@ -682,12 +661,14 @@ class DcEltekPage(QWidget):
                 "В расчёте не удалось определить валюту. Выберите валюту вручную перед формированием КП.",
             )
             return
-        try:
-            maker = make_dc_eltek_offer_en if language == "en" else make_dc_eltek_offer_ru
-            result = maker(data)
-        except Exception as exc:
-            QMessageBox.critical(self, "DC Eltek", f"Не удалось сформировать КП:\n{exc}")
-            return
+        maker = make_dc_eltek_offer_en if language == "en" else make_dc_eltek_offer_ru
+        button = self.generate_en_btn if language == "en" else self.generate_ru_btn
+        button.run(
+            self, lambda: maker(data), lambda result: self._offer_saved(result, language),
+            lambda exc: QMessageBox.critical(self, "DC Eltek", f"Не удалось сформировать КП:\n{exc}"),
+        )
+
+    def _offer_saved(self, result, language: str) -> None:
         if isinstance(result, dict):
             output_value = result.get("output_path", "")
         else:

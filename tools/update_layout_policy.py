@@ -21,6 +21,7 @@ from pathlib import Path
 
 APP_ROOT_FILES: tuple[str, ...] = (
     "app.py",
+    "CalcMaker.exe",
     "README.md",
     "MODULES_MANIFEST.json",
     "config.example.json",
@@ -68,6 +69,7 @@ RUNTIME_IGNORED_TOP_LEVEL_DIRS: frozenset[str] = frozenset(
 
 RUNTIME_IGNORED_ROOT_FILES: frozenset[str] = frozenset({
     "app.py",
+    "CalcMaker.exe",
     "release_info.json",
 })
 
@@ -105,6 +107,11 @@ def validate_update_layout_policy() -> None:
     if missing_app_file_ignored:
         raise RuntimeError(
             "Update layout policy regression: app.py must not affect runtime fingerprint."
+        )
+
+    if "CalcMaker.exe" not in RUNTIME_IGNORED_ROOT_FILES:
+        raise RuntimeError(
+            "Update layout policy regression: CalcMaker.exe belongs to the editable app module."
         )
 
 

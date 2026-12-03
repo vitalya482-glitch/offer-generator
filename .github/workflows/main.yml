@@ -30,11 +30,28 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
+      - name: Build C++ CalcMaker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S "CPP core" -B "build/cpp-calc-maker"
+          if ($LASTEXITCODE -ne 0) { throw "CMake configuration for CalcMaker failed." }
+          cmake --build "build/cpp-calc-maker" --config Release
+          if ($LASTEXITCODE -ne 0) { throw "C++ CalcMaker build failed." }
+          if (!(Test-Path "build/cpp-calc-maker/bin/CalcMaker.exe")) {
+            throw "C++ CalcMaker.exe was not created."
+          }
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller
+
+      - name: Run regression tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests
 
       - name: Check Python syntax
         run: |
@@ -79,6 +96,7 @@ jobs:
           $dist = "dist/SAM-Offer-Generator"
           $requiredPaths = @(
             "$dist/SAM-Offer-Generator.exe",
+            "$dist/CalcMaker.exe",
             "$dist/_internal"
           )
 
@@ -456,46 +474,3 @@ jobs:
           } else {
             gh release create $tag @files --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "$title" --notes-file $notesPath
           }
-
-      - name: Cleanup old GitHub Releases and tags
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $repo = "${{ github.repository }}"
-          $keep = 3
-          $currentTag = $env:RELEASE_TAG
-
-          Write-Host "Keeping last $keep releases in $repo. Current release: $currentTag"
-
-          $releaseJson = gh release list --repo $repo --limit 100 --json tagName,createdAt,isDraft,isPrerelease
-          $releases = $releaseJson | ConvertFrom-Json
-
-          if ($null -eq $releases -or $releases.Count -le $keep) {
-            Write-Host "Nothing to clean. Release count: $($releases.Count)"
-            exit 0
-          }
-
-          $sorted = $releases | Sort-Object { [datetime]$_.createdAt } -Descending
-          $toDelete = $sorted | Select-Object -Skip $keep
-
-          foreach ($release in $toDelete) {
-            $tagName = $release.tagName
-
-            if ([string]::IsNullOrWhiteSpace($tagName)) {
-              Write-Host "Skip release without tagName."
-              continue
-            }
-
-            if ($tagName -eq $currentTag) {
-              Write-Host "Skip current release: $tagName"
-              continue
-            }
-
-            Write-Host "Deleting old release and tag: $tagName"
-            gh release delete $tagName --repo $repo --yes --cleanup-tag
-          }
-
-          Write-Host "Release cleanup completed."

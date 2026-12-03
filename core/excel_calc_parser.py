@@ -19,6 +19,7 @@ _UNIT_PRICE_ALIASES = (
     "цена за единицу",
 )
 _TABLE_TOTAL_ALIASES = ("total", "итого", "amount", "сумма")
+_CLIENT_QTY_TOTAL_ALIASES = ("price per q-ty for client", "price per quantity for client")
 _TOTAL_PER_QTY_ALIASES = (
     "total per quantity",
     "total by quantity",
@@ -47,6 +48,7 @@ class CalcItem:
     unit_price: float | int | None
     total_price: float | int | None
     source_col: int
+    code: str = ""
 
     @property
     def qty_text(self) -> str:
@@ -162,7 +164,7 @@ def read_sheet_names(file_path: str | Path) -> list[str]:
     path = Path(file_path)
     if not path.exists():
         raise FileNotFoundError(f"Excel файл не найден: {path}")
-    workbook = load_workbook(path, read_only=True, data_only=True)
+    workbook = load_workbook(path, read_only=True, data_only=True, keep_links=False)
     try:
         return _visible_sheet_names(workbook)
     finally:
@@ -180,7 +182,7 @@ def parse_calculation(
     if not path.exists():
         raise FileNotFoundError(f"Excel файл не найден: {path}")
 
-    workbook = load_workbook(path, read_only=True, data_only=True)
+    workbook = load_workbook(path, read_only=True, data_only=True, keep_links=False)
     try:
         selected = _select_sheet(workbook, sheet_name or preferred_sheet)
         sheet = SheetIndex(workbook[selected])
@@ -188,6 +190,7 @@ def parse_calculation(
         result.version = _clean_display_text(sheet.value(1, 3) or sheet.value(1, 1) or "Version 1")
 
         table_layout = _find_vertical_table_layout(sheet)
+        client_price_table = bool(table_layout and _is_client_price_table_header(sheet, table_layout[0]))
         qty_row = _find_quantity_row(sheet)
         model_row = _find_model_row(sheet, qty_row)
         unit_price_row = _find_last_row(sheet, _UNIT_PRICE_ALIASES)
@@ -196,7 +199,7 @@ def parse_calculation(
 
         if qty_row is None:
             result.warnings.append("Не найдена строка Quantity / Qty / Кол-во.")
-        if model_row is None:
+        if model_row is None and table_layout is None:
             result.warnings.append("Не найдена строка с наименованиями оборудования.")
         if unit_price_row is None:
             result.warnings.append("Не найдена строка Total per unit / Цена за единицу.")
@@ -222,6 +225,15 @@ def parse_calculation(
         result.delivery_basis = _detect_delivery_basis(sheet)
         result.grand_total = _find_row_total(sheet, grand_total_row)
         result.subtotal = _find_row_total(sheet, total_per_qty_row)
+        if client_price_table:
+            result.subtotal = sum(float(item.total_price or 0) for item in result.items)
+            if result.grand_total is not None and abs(result.subtotal - result.grand_total) > 0.01:
+                result.warnings.append(
+                    f"Сумма клиентских строк {format_money(result.subtotal)} отличается "
+                    f"от итоговой суммы расчёта {format_money(result.grand_total)} "
+                    f"на {format_money(abs(result.subtotal - result.grand_total))} "
+                    f"{result.currency or ''}. Проверьте распределение цены перед формированием КП."
+                )
         result.engineering = _detect_service(sheet, _ENGINEERING_ALIASES, mode="engineering")
         result.installation = _detect_service(sheet, _INSTALLATION_ALIASES, mode="installation")
         result.startup = _detect_service(sheet, _STARTUP_ALIASES, mode="startup")
@@ -318,8 +330,10 @@ def _find_vertical_table_layout(sheet: SheetIndex) -> tuple[int, int, int, int |
                 qty_col = col
             if any(alias in text for alias in _UNIT_PRICE_ALIASES):
                 unit_cols.append(col)
-            if any(alias in text for alias in _TABLE_TOTAL_ALIASES):
+            if any(alias in text for alias in _TABLE_TOTAL_ALIASES + _CLIENT_QTY_TOTAL_ALIASES):
                 total_cols.append(col)
+        if name_col is None and _is_client_price_table_header(sheet, row):
+            name_col = 1
         unit_col, total_col = _select_table_money_columns(sheet, row, unit_cols, total_cols)
         if name_col is None or qty_col is None or (unit_col is None and total_col is None):
             continue
@@ -337,6 +351,30 @@ def _find_vertical_table_layout(sheet: SheetIndex) -> tuple[int, int, int, int |
         return None
     _score, row, name_col, qty_col, unit_col, total_col = max(candidates)
     return row, name_col, qty_col, unit_col, total_col
+
+
+def _is_client_price_table_header(sheet: SheetIndex, row: int) -> bool:
+    """Identify a row-oriented calculation with source and customer prices."""
+    return is_client_price_table_header_values(
+        sheet.value(row, 2), sheet.value(row, 3),
+        sheet.value(row, 6), sheet.value(row, 7),
+    )
+
+
+def is_client_price_table_header_values(part_number, quantity, customer_unit, customer_total) -> bool:
+    """Check the header shared by supplier/client price calculations."""
+    part_number = normalize_text(part_number)
+    quantity = normalize_text(quantity)
+    customer_unit = normalize_text(customer_unit)
+    customer_total = normalize_text(customer_total)
+    return (
+        part_number in {"partno.", "partno", "part no.", "part no", "артикул"}
+        and quantity in _QTY_ALIASES
+        and "for client" in customer_unit
+        and "per unit" in customer_unit
+        and "for client" in customer_total
+        and ("q-ty" in customer_total or "quantity" in customer_total)
+    )
 
 
 def _select_table_money_columns(
@@ -402,6 +440,7 @@ def _extract_vertical_table_items(
     layout: tuple[int, int, int, int | None, int | None],
 ) -> list[CalcItem]:
     header_row, name_col, qty_col, unit_col, total_col = layout
+    code_col = 2 if _is_client_price_table_header(sheet, header_row) else None
     items: list[CalcItem] = []
     for row in range(header_row + 1, sheet.max_row + 1):
         name = _clean_display_text(sheet.value(row, name_col))
@@ -427,6 +466,7 @@ def _extract_vertical_table_items(
                 unit_price=unit_price,
                 total_price=total_price,
                 source_col=name_col,
+                code=_clean_display_text(sheet.value(row, code_col)) if code_col else "",
             )
         )
     return items
@@ -515,9 +555,14 @@ def _find_grand_total_row(sheet: SheetIndex) -> int | None:
     # Do not mistake a column header such as ``TOTAL`` for a result row.
     # A real total row must also contain at least one numeric value.
     exact_total = sheet.find(("grand total", "total", "итого"), exact=True)
+    delivery_totals = [
+        (row, col)
+        for row, col, text in sheet.text_cells
+        if re.match(r"^total\s+(?:ddp|dap|cip|cpt|fca)\b", text)
+    ]
     valid_rows = {
         row
-        for row, _ in exact_total
+        for row, _ in exact_total + delivery_totals
         if any(_to_number(sheet.value(row, col)) is not None for col in range(2, sheet.max_column + 1))
     }
     return max(valid_rows) if valid_rows else None

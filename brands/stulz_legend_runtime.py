@@ -5,13 +5,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
-from PySide6.QtWidgets import QApplication, QCheckBox
 
 import brands.stulz as _base
 import brands.stulz_runtime as _runtime
 import brands.stulz_ui_runtime as _ui
-from core.excel_reader import CachedSheet, _find_quantity_row, parse_model_groups
+from core.excel_reader import CachedSheet, _find_quantity_row, parse_model_groups, read_cached_sheet
 
 
 # Preserve the complete public/runtime surface of the current STULZ module.
@@ -133,15 +131,8 @@ def _read_item_legends(calc_path: Path, sheet_name: str | None, calc: Any) -> li
     if not calc_path.exists() or not legends:
         return legends
 
-    workbook = None
     try:
-        workbook = load_workbook(calc_path, read_only=True, data_only=True)
-        raw_sheet = (
-            workbook[sheet_name]
-            if sheet_name and sheet_name in workbook.sheetnames
-            else workbook[workbook.sheetnames[0]]
-        )
-        sheet = CachedSheet(raw_sheet)
+        sheet = read_cached_sheet(calc_path, sheet_name)
         groups = parse_model_groups(sheet)
         if not groups:
             return legends
@@ -180,12 +171,6 @@ def _read_item_legends(calc_path: Path, sheet_name: str | None, calc: Any) -> li
         return legends
     except Exception:
         return legends
-    finally:
-        if workbook is not None:
-            try:
-                workbook.close()
-            except Exception:
-                pass
 
 
 def load_calc(context):
@@ -355,31 +340,6 @@ def _install_legend_option_schema() -> None:
         )
 
 
-def _ensure_legend_checkbox(widget: object) -> None:
-    """Add Legend to an already-created description control group if necessary."""
-
-    try:
-        widget._ensure_description_options_controls()  # type: ignore[attr-defined]
-        checkboxes = getattr(widget, "_stulz_description_checkboxes", {})
-        if "legend" in checkboxes:
-            return
-
-        group = getattr(widget, "_stulz_description_group", None)
-        layout = group.layout() if group is not None else None
-        if layout is None:
-            return
-
-        checkbox = QCheckBox("Легенда")
-        checkbox.setChecked(bool(widget.description_options().get("legend", True)))  # type: ignore[attr-defined]
-        checkbox.toggled.connect(
-            lambda _checked: widget._on_description_option_changed("legend")  # type: ignore[attr-defined]
-        )
-        checkboxes["legend"] = checkbox
-        layout.insertWidget(0, checkbox)
-    except Exception:
-        return
-
-
 # Patch all mature STULZ paths at module import time. The GUI preview calls the
 # runtime module directly, while Word generation ultimately executes functions
 # in brands.stulz, so both namespaces must point to the enriched implementations.
@@ -398,13 +358,3 @@ _base._build_offer_item_description = _build_offer_item_description
 _runtime._build_offer_item_description = _build_offer_item_description
 _ui._build_offer_item_description = _build_offer_item_description
 globals()["_build_offer_item_description"] = _build_offer_item_description
-
-
-app = QApplication.instance()
-if app is not None:
-    page_module = sys.modules.get("gui.pages.stulz_page")
-    page_class = getattr(page_module, "StulzPage", None) if page_module is not None else None
-    if page_class is not None:
-        for widget in app.allWidgets():
-            if isinstance(widget, page_class):
-                _ensure_legend_checkbox(widget)

@@ -139,9 +139,8 @@ class HVACPage(_legacy.HVACPage):
         _legacy.HVACPage._on_calc_changed(self)
         self._sync_output_dir_to_calc_or_sales()
 
-    def _parse_excel(self) -> None:
-        _legacy.HVACPage._parse_excel(self)
-        result = getattr(self, "parse_result", None)
+    def _apply_parsed_excel(self, result) -> None:
+        _legacy.HVACPage._apply_parsed_excel(self, result)
         if result is None or not hasattr(self, "vat_check"):
             self._sync_output_dir_to_calc_or_sales()
             return
@@ -169,20 +168,12 @@ class HVACPage(_legacy.HVACPage):
             calc_value = self._path_from_combo(self.calc_combo)
         except Exception:
             calc_value = ""
-        calc_path = Path(str(calc_value or "").strip())
-        if calc_path.is_file():
-            return calc_path.parent
-
-        project_text = self.project_path_text().strip() if hasattr(self, "project_path_text") else ""
-        project_dir = Path(project_text)
-        if project_dir.is_dir():
-            try:
-                inferred = _legacy.infer_output_dir(str(project_dir))
-            except Exception:
-                inferred = ""
-            inferred_path = Path(str(inferred or "").strip())
-            if inferred_path:
-                return inferred_path
+        if calc_value and getattr(self, "parse_result", None) is not None:
+            return Path(calc_value).parent
+        project_text = self.project_path_text().strip()
+        project, output = getattr(self, "_scanned_output", ("", ""))
+        if project == project_text and output:
+            return Path(output)
         return None
 
     def _sync_output_dir_to_calc_or_sales(self) -> None:
