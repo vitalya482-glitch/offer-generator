@@ -36,7 +36,7 @@ class ProjectSwitchTest(unittest.TestCase):
             self.assertTrue(condition(), "Qt job did not finish: " + str(errors))
 
         with TemporaryDirectory() as directory, ExitStack() as stack:
-            root = Path(directory)
+            root = Path(directory).resolve()
             project_a, project_b = [root / "02_Projects" / name for name in ("ClientA", "ClientB")]
             calc_a = make_calc(project_a / "Sales" / "A.xlsx", "ClientA-product")
             calc_b = make_calc(project_b / "Sales" / "B.xlsx", "ClientB-product")

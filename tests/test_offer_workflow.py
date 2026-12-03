@@ -70,7 +70,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_real_documents_all_four_directions_and_dc_languages(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             for direction in ("stulz", "riello", "dc_eltek", "hvac"):
                 with self.subTest(direction=direction):
@@ -99,7 +99,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_currency_terms_use_calc_rate_in_all_four_directions(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             for direction in ("stulz", "riello", "dc_eltek", "hvac"):
                 with self.subTest(direction=direction):
@@ -166,7 +166,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_duplicate_names_keep_original_selection_and_sheet_prices(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = make_calc(root / "Sales" / "Calc.xlsx", duplicate=True)
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             for direction in ("stulz", "dc_eltek", "hvac"):
@@ -184,7 +184,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_riello_vat_preview_and_word_agree(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = make_riello_calc(root / "Sales" / "Calc.xlsx")
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             review = read_review(path, "CIP", "riello")
@@ -200,7 +200,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_changed_source_and_changed_snapshot_block_output(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = make_calc(root / "Sales" / "Calc.xlsx")
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             review = read_review(path, "Calc", "dc_eltek")
@@ -223,7 +223,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_binding_migration_external_paths_persistence_and_invalid_templates(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             settings_path = str(root / "test.ini")
             settings = QSettings(settings_path, QSettings.IniFormat)
             bindings = TemplateBindings(settings)
@@ -250,7 +250,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_missing_prices_and_unimplemented_directions_cannot_generate(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = make_calc(root / "Sales" / "Calc.xlsx")
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             review = read_review(path, "Calc", "battery")
@@ -267,7 +267,7 @@ class OfferWorkflowTest(TestCase):
 
     def test_atomic_write_and_concurrent_dc_revisions(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = make_calc(root / "Sales" / "Calc.xlsx")
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
             review = read_review(path, "Calc", "dc_eltek")
@@ -315,7 +315,7 @@ class OfferWorkflowTest(TestCase):
         import fitz
         from gui.pages.stulz_calc_mapping_runtime import spec_selection
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = make_calc(root / "Sales" / "Calc.xlsx", "ASD211A", duplicate=True)
             spec_dir = root / "Specifications"
             for name, qty in (("CityA", 2), ("CityB", 3)):

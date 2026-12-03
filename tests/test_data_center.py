@@ -42,7 +42,7 @@ class DataCenterTest(TestCase):
 
     def test_vertical_final_prices_currency_fractional_qty_and_unknown_vat(self):
         with TemporaryDirectory() as directory:
-            path=Path(directory)/'Calc.xlsx'
+            path=Path(directory).resolve()/'Calc.xlsx'
             parsed=read_calculation(path,row_calc(path))
             self.assertEqual(parsed.currency,'KZT')
             self.assertEqual(parsed.exchange_rate,510)
@@ -52,7 +52,7 @@ class DataCenterTest(TestCase):
 
     def test_mismatch_and_mixed_currencies_are_rejected(self):
         with TemporaryDirectory() as directory:
-            path=Path(directory)/'Calc.xlsx'
+            path=Path(directory).resolve()/'Calc.xlsx'
             title=row_calc(path)
             book=load_workbook(path)
             book.active['J4']=999
@@ -70,7 +70,7 @@ class DataCenterTest(TestCase):
 
     def test_horizontal_calc_and_selected_rows_generate_without_specs(self):
         with TemporaryDirectory() as directory:
-            path=Path(directory)/'Calc.xlsx'
+            path=Path(directory).resolve()/'Calc.xlsx'
             book=Workbook()
             sheet=book.active
             sheet.title='Calc'
@@ -101,7 +101,7 @@ class DataCenterTest(TestCase):
 
     def test_missing_vat_gates_and_net_prices_preserved(self):
         with TemporaryDirectory() as directory:
-            path=Path(directory)/'Calc.xlsx'
+            path=Path(directory).resolve()/'Calc.xlsx'
             title=row_calc(path)
             source=path.read_bytes()
             review=read_review(path,title,'data_center')
