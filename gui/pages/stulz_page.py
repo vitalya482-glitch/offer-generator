@@ -1181,7 +1181,7 @@ class StulzPage(QWidget):
             if not root.exists() or root_key in seen_roots:
                 continue
             seen_roots.add(root_key)
-            for entry in discover_stulz_spec_entries(root):
+            for entry in discover_stulz_spec_entries(root, include_order_specs=False):
                 if entry.key not in seen_entries:
                     seen_entries.add(entry.key)
                     entries.append(entry)

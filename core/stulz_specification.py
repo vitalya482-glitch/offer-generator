@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.models import CalcData
-from core.pdf_parsers.stulz_calc_pdf import StulzCalcTotals, StulzOptionRow, parse_stulz_calc_options, parse_stulz_calc_totals
+from core.pdf_parsers.stulz_calc_pdf import StulzCalcTotals, StulzOptionRow, parse_stulz_calc_options, parse_stulz_calc_totals, spec_pdf_priority
 from core.pdf_parsers.stulz_winplan_pdf import StulzTechRow, parse_stulz_winplan_specs
 
 
@@ -52,8 +52,8 @@ def _find_calc_pdf_by_parsed_model(pdfs: list[Path], tokens: list[str]) -> Path 
     if not token_set:
         return None
 
-    for path in sorted(pdfs):
-        if "calc" not in path.stem.lower():
+    for path in sorted(pdfs, key=lambda p: (spec_pdf_priority(p), p)):
+        if not spec_pdf_priority(path):
             continue
         try:
             totals = parse_stulz_calc_totals(path)
@@ -69,15 +69,17 @@ def _score_file(path: Path, tokens: list[str], kind: str) -> int:
     name = _normalize(path.stem)
     score = 0
 
-    if kind == "winplan" and "winplan" in name:
+    if kind == "winplan":
+        if "winplan" not in name.replace(" ", ""):
+            return 0
         score += 100
     if kind == "calc" and "calc" in name:
         score += 100
 
     # Drawing PDFs usually have the model name only, without Calc/WinPlan markers.
     if kind == "drawing":
-        if "calc" in name or "winplan" in name:
-            score -= 100
+        if spec_pdf_priority(path) or "winplan" in name.replace(" ", ""):
+            return 0
 
     for token in tokens:
         token_norm = _normalize(token)
@@ -150,7 +152,7 @@ def build_stulz_specification(pdf_dir: str | Path | None, calc: CalcData) -> Stu
         except Exception as exc:
             data.warnings.append(f"Не удалось прочитать опции из {calc_pdf.name}: {exc}")
     else:
-        data.warnings.append("Calc PDF для опций не найден.")
+        data.warnings.append("Не найден PDF комплектации (Calc или OrderSpec).")
 
     if winplan_pdf:
         try:

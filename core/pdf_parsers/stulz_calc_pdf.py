@@ -55,7 +55,24 @@ def extract_pdf_text(path: str | Path) -> str:
 @lru_cache(maxsize=64)
 def _read_pdf_text(path: Path, mtime_ns: int, size: int) -> str:
     reader = PdfReader(str(path))
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    if _is_order_spec(text):
+        # The plain text layer groups labels separately from their values.
+        return "\n".join(page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False)
+                         for page in reader.pages)
+    return text
+
+
+def _is_order_spec(text: str) -> bool:
+    return text.lstrip().lower().startswith("order specification")
+
+
+def spec_pdf_priority(path: Path) -> int:
+    """Prefer a priced Calc PDF over OrderSpec for the same model and folder."""
+    stem = path.stem.lower()
+    if "orderspec" in re.sub(r"[\s_-]+", "", stem):
+        return 2
+    return 1 if "calc" in stem else 0
 
 
 def _clean_text(value: str) -> str:
@@ -209,6 +226,9 @@ def _parse_normal_rows(text: str) -> Iterable[tuple[str, str, str]]:
 
 
 def _parse_raw_options(text: str) -> Iterable[tuple[str, str, str]]:
+    if _is_order_spec(text):
+        yield from _parse_order_options(text)
+        return
     yielded: set[tuple[str, str, str]] = set()
 
     for parser in (_parse_normal_rows, _parse_weird_price_before_code_rows):
@@ -218,6 +238,41 @@ def _parse_raw_options(text: str) -> Iterable[tuple[str, str, str]]:
                 continue
             yielded.add(key)
             yield qty, code, name
+
+
+def _parse_order_options(text: str) -> Iterable[tuple[str, str, str]]:
+    """OrderSpec prints article, quantity, wrapped description and two prices."""
+    row_start = re.compile(rf"^\s*({CODE_RE})[ \t]+(\d+(?:[.,]\d+)?)[ \t]+(.+)$")
+    amount = r"\d+(?:[ \u00a0]\d{3})*[.,]\d{2}"
+    prices = re.compile(rf"[ \t]{{2,}}{amount}[ \t]+{amount}\s*$")
+    code = qty = ""
+    description: list[str] = []
+    in_table = False
+    for line in text.splitlines():
+        if re.search(r"Sales price\s+Purchase price", line, re.I):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if "Total per device:" in line:
+            break
+        if line.lstrip().startswith(("StulzSelect ", "Date :", "Partner / filial order no.:", "Project:")):
+            in_table = False
+            continue
+        row_text = prices.sub("", line)
+        # The unit itself precedes the options, e.g. "ASU 221 A(CA99487)".
+        if re.fullmatch(r"\s*[A-Z]{2,6}\s+[A-Z0-9 -]+\([A-Z0-9_-]+\)\s*", row_text):
+            continue
+        match = row_start.match(row_text)
+        if match:
+            if description:
+                yield qty, code, _clean_text(" ".join(description))
+            code, qty, name = match.groups()
+            description = [name]
+        elif description and line.startswith(" ") and line.strip():
+            description.append(row_text.strip())
+    if description:
+        yield qty, code, _clean_text(" ".join(description))
 
 
 def _format_qty(option_qty: str, equipment_qty: float | int) -> str:
@@ -375,7 +430,11 @@ def parse_stulz_calc_totals(path: str | Path) -> StulzCalcTotals:
     options, condensers and discounts.
     """
     text = extract_pdf_text(path)
-    totals = StulzCalcTotals(model=_fmt_model_from_code_row(text))
+    if _is_order_spec(text):
+        selected = re.search(r"(?im)^[ \t]*Selected unit:[ \t]*(.+?)\s*$", text)
+        totals = StulzCalcTotals(model=_clean_text(selected[1]) if selected else "")
+    else:
+        totals = StulzCalcTotals(model=_fmt_model_from_code_row(text))
 
     quantity_match = re.search(r"Quantity:\s*(\d+(?:[\.,]\d+)?)", text, re.IGNORECASE)
     if not quantity_match:

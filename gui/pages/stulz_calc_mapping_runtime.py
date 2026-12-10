@@ -331,7 +331,7 @@ def browse_manual_spec_files(self) -> None:
         QMessageBox.warning(
             self,
             "STULZ",
-            f"В выбранной папке не найден читаемый Calc.pdf для модели {model}.\n\n{folder}",
+            f"В выбранной папке не найден читаемый Calc или OrderSpec для модели {model}.\n\n{folder}",
         )
         return
 

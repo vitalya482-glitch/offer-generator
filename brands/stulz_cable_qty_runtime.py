@@ -26,6 +26,9 @@ def _is_can_bus_cable_option(row: object) -> bool:
     """
 
     source_name = str(getattr(row, "source_name", "") or "")
+    # A pre-cut cable (e.g. "10 meter Data cable") is ordered by the piece.
+    if re.search(r"\b\d+(?:[.,]\d+)?[ -]*(?:m|met(?:er|re)s?)\b", source_name, re.I):
+        return False
     description = str(getattr(row, "description", "") or "")
     text = f"{source_name} {description}".lower().replace("ё", "е")
 

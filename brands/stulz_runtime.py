@@ -7,6 +7,7 @@ from typing import Any
 import brands.stulz as _base
 import core.stulz_specification as _spec_core
 from core.models import CalcData, OfferContext, OfferItem
+from core.pdf_parsers.stulz_calc_pdf import spec_pdf_priority
 from core.stulz_spec_catalog import discover_stulz_spec_entries
 from core.stulz_specification import build_stulz_specification
 
@@ -105,7 +106,7 @@ def _drawing_candidate_score(path: Path, model_keys: list[str]) -> tuple[int, bo
     """Return (score, hard_reject) for a possible equipment drawing PDF."""
 
     stem_normalized = re.sub(r"[^a-z0-9]+", " ", path.stem.lower()).strip()
-    if "calc" in stem_normalized or "winplan" in stem_normalized:
+    if spec_pdf_priority(path) or "winplan" in stem_normalized.replace(" ", ""):
         return -10_000, True
 
     stem_key = _model_key(path.stem)

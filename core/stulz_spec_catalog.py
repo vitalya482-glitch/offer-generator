@@ -3,12 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.pdf_parsers.stulz_calc_pdf import parse_stulz_calc_totals
+from core.pdf_parsers.stulz_calc_pdf import parse_stulz_calc_totals, spec_pdf_priority
 
 
 @dataclass(frozen=True)
 class StulzSpecEntry:
-    """One physical STULZ specification set discovered from a Calc PDF.
+    """One physical STULZ specification set discovered from a Calc or OrderSpec PDF.
 
     Important: entries are intentionally NOT grouped by model. The same model can
     legitimately appear several times in one project (for example for different
@@ -100,11 +100,13 @@ def load_stulz_spec_entry(
     )
 
 
-def discover_stulz_spec_entries(spec_dir: str | Path | None) -> list[StulzSpecEntry]:
+def discover_stulz_spec_entries(
+    spec_dir: str | Path | None, *, include_order_specs: bool = True,
+) -> list[StulzSpecEntry]:
     """Discover STULZ specification sets below *spec_dir*.
 
-    Every successfully parsed Calc PDF becomes a separate entry. This deliberately
-    preserves duplicate model names instead of summing their quantities.
+    Each Calc PDF remains a separate entry. For offers, OrderSpec can supply
+    the options when the same model has no Calc PDF in its physical folder.
     """
 
     if not spec_dir:
@@ -115,12 +117,19 @@ def discover_stulz_spec_entries(spec_dir: str | Path | None) -> list[StulzSpecEn
         return []
 
     entries: list[StulzSpecEntry] = []
-    for calc_pdf in sorted(root.rglob("*.pdf")):
-        if not calc_pdf.is_file() or "calc" not in calc_pdf.stem.lower():
+    priced_models: set[tuple[Path, str]] = set()
+    for calc_pdf in sorted(root.rglob("*.pdf"), key=lambda p: (spec_pdf_priority(p), p)):
+        priority = spec_pdf_priority(calc_pdf)
+        if not priority or (priority == 2 and not include_order_specs) or not calc_pdf.is_file():
             continue
 
         entry = load_stulz_spec_entry(calc_pdf, root=root)
         if entry is not None:
+            identity = (entry.source_dir, entry.model.casefold())
+            if priority == 1:
+                priced_models.add(identity)
+            elif identity in priced_models:
+                continue
             entries.append(entry)
 
     return entries

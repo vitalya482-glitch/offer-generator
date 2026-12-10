@@ -19,6 +19,13 @@ class StulzTechRow:
 def extract_pdf_text(path: str | Path) -> str:
     reader = PdfReader(str(path))
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    if re.search(r"StulzSelect\s+(?:Vers\.\s*)?[\d.]+\s+CN\b", text, re.I):
+        # CN sheets store the labels and the two value columns in separate
+        # drawing operations. Read their positions to reconstruct each row.
+        layout = "\n".join(page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False)
+                           for page in reader.pages)
+        return re.sub(r"(Total pressure drop:)[ \t]+Control([ \t]+[^\n]+\n[^\n]*?)\bvoltage:",
+                      r"\1\2Control voltage:", layout)
     # Fix common WinPlan PDF text-layer inversions.
     # Some WinPlan PDFs split fan model digits into the neighbouring Power consumption field.
     # Examples from the PDF text layer:
@@ -131,6 +138,8 @@ def _dedupe_rows(rows: list[StulzTechRow]) -> list[StulzTechRow]:
     result: list[StulzTechRow] = []
     seen: set[tuple[str, str, bool]] = set()
     for row in rows:
+        if row.is_section:
+            seen.clear()
         key = (row.name, row.value, row.is_section)
         if key in seen:
             continue

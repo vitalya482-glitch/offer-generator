@@ -197,6 +197,7 @@ def infer_specifications_dir(project_dir_text: str, pdf_dirs: list | tuple | Non
     """
     from pathlib import Path
     from functools import cache
+    from core.pdf_parsers.stulz_calc_pdf import spec_pdf_priority
     import os
 
     project_text = str(project_dir_text or '').strip().strip('"')
@@ -223,10 +224,11 @@ def infer_specifications_dir(project_dir_text: str, pdf_dirs: list | tuple | Non
                     name = item.name.lower()
                     if not name.endswith('.pdf') or not item.is_file():
                         continue
-                    is_spec = 'winplan' in name or 'win_plan' in name or 'calc' in name or 'option' in name
+                    is_calc = bool(spec_pdf_priority(Path(name)))
+                    is_spec = 'winplan' in name or 'win_plan' in name or is_calc or 'option' in name
                     has_any_spec_pdf = has_any_spec_pdf or is_spec
                     has_winplan = has_winplan or 'winplan' in name or 'win_plan' in name
-                    has_calc = has_calc or 'calc' in name
+                    has_calc = has_calc or is_calc
         except OSError:
             return False, False, False
         return has_winplan, has_calc, has_any_spec_pdf
