@@ -110,9 +110,9 @@ def build_currency_terms(
                     "if this exchange rate increases by more than 1%, the offer price will no longer be valid."
                 )
             return (
-                "Расчет был сделан в тенге согласно курса "
-                f"1 {source_currency} = {rate} тенге, "
-                "при увеличении данного курса более чем на 1 % стоимость предложения будет неактуальна."
+                "Расчёт выполнен в тенге по курсу "
+                f"1 {source_currency} = {rate} тенге. "
+                "При повышении курса более чем на 1 % стоимость предложения подлежит пересмотру."
             )
         return "Prices are stated in tenge." if english else "Стоимость указана в тенге."
     if currency == "EUR":

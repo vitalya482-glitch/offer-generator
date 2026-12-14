@@ -134,8 +134,8 @@ class OfferWorkflowTest(TestCase):
                         context.template_path = root / "hvac-template.docx"
                         template.save(context.template_path)
                     expected = (
-                        f"Расчет был сделан в тенге согласно курса 1 {source_currency} = 530 тенге, "
-                        "при увеличении данного курса более чем на 1 % стоимость предложения будет неактуальна."
+                        f"Расчёт выполнен в тенге по курсу 1 {source_currency} = 530 тенге. "
+                        "При повышении курса более чем на 1 % стоимость предложения подлежит пересмотру."
                     )
                     for language in (("ru", "en") if direction == "dc_eltek" else ("ru",)):
                         output = generate_reviewed(review, {"0"}, parameters(review), context, language=language)
@@ -159,8 +159,8 @@ class OfferWorkflowTest(TestCase):
                 self.assertEqual(build_currency_terms("KZT", rate), "Стоимость указана в тенге.")
         self.assertEqual(
             build_currency_terms("KZT", 530.5, "CHF"),
-            "Расчет был сделан в тенге согласно курса 1 CHF = 530,50 тенге, "
-            "при увеличении данного курса более чем на 1 % стоимость предложения будет неактуальна.",
+            "Расчёт выполнен в тенге по курсу 1 CHF = 530,50 тенге. "
+            "При повышении курса более чем на 1 % стоимость предложения подлежит пересмотру.",
         )
         self.assertIn("на день оплаты", build_currency_terms("EUR", 1))
 
